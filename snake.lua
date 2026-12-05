@@ -43,8 +43,8 @@ gpu.setResolution(width, height)
 -- ==========================================
 -- ВЕРСИЯ И ССЫЛКА НА GITHUB
 -- ==========================================
-local VERSION = "2.4"
-local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
+local VERSION = "2.5"
+local GITHUB_URL = "https://githubusercontent.com"
 local isUpdateExist = false
 local netStatus = nil
 
@@ -166,7 +166,7 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
   local mySnake, peerSnake = {}, {}
   local mdx, mdy = isHost and 1 or -1, 0
   local mScore, enemyScore, mMultiplier, mShields, mShieldsBought = 0, 0, 1, 0, 0
-  local mFood, mSpeed, inShop, eatCooldown, ateFlag = {x = 25, y = 10}, 0.15, false, 0, ""
+  local mFood, mSpeed, inShop, waitingNewFood, guestEats, lastGuestEats = {x = 25, y = 10}, 0.15, false, false, 0, 0
   local myColor = isHost and 0x000000 or 0x00E5FF
   local peerColor = isHost and 0x00E5FF or 0x000000
 
@@ -250,20 +250,25 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
       for px, py in p1:gmatch("(%d+),(%d+)") do
         table.insert(peerSnake, {x = tonumber(px), y = tonumber(py)})
       end
-      if isHost and p5 == "ATE" then
-        if not inShop then
-          gpu.setBackground(0x2E7D32)
-          gpu.set(mFood.x, mFood.y, "  ")
+      if isHost then
+        local gEats = tonumber(p5) or 0
+        if gEats > lastGuestEats then
+          lastGuestEats = gEats
+          if not inShop then
+            gpu.setBackground(0x2E7D32)
+            gpu.set(mFood.x, mFood.y, "  ")
+          end
+          mFood = {x = math.random(4, width - 5), y = math.random(4, height - 4)}
         end
-        mFood = {x = math.random(4, width - 5), y = math.random(4, height - 4)}
-      elseif not isHost and p2 and p3 then
+      elseif p2 and p3 then
         local fx, fy = tonumber(p2), tonumber(p3)
         if fx and fy and (fx ~= mFood.x or fy ~= mFood.y) then
           if not inShop then
             gpu.setBackground(0x2E7D32)
             gpu.set(mFood.x, mFood.y, "  ")
           end
-          mFood.x, mFood.y, eatCooldown = fx, fy, 0
+          mFood.x, mFood.y = fx, fy
+          waitingNewFood = false
         end
       end
       drawAll()
@@ -311,11 +316,11 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
           inShop = false
           drawArena(0x1B5E20)
           drawAll()
-          drawHUD(ping)
-        end
-      else
-        if (a2 == keyboard.keys.up or a1 == 119) and mdy == 0 then mdx, mdy = 0, -1
-          elseif (a2 == keyboard.keys.down or a1 == 115) and mdy == 0 then mdx, mdy = 0, 1
+drawHUD(ping)
+end
+else
+if (a2 == keyboard.keys.up or a1 == 119) and mdy == 0 then mdx, mdy = 0, -1
+elseif (a2 == keyboard.keys.down or a1 == 115) and mdy == 0 then mdx, mdy = 0, 1
 elseif (a2 == keyboard.keys.left or a1 == 97) and mdx == 0 then mdx, mdy = -1, 0
 elseif (a2 == keyboard.keys.right or a1 == 100) and mdx == 0 then mdx, mdy = 1, 0
 elseif a2 == keyboard.keys.p or a1 == 112 then
@@ -364,15 +369,15 @@ if crash then
 respawn()
 else
 table.insert(mySnake, 1, head)
-if (head.x == mFood.x or head.x == mFood.x + 1) and head.y == mFood.y and (isHost or now >= eatCooldown) then
+if (head.x == mFood.x or head.x == mFood.x + 1) and head.y == mFood.y and (isHost or not waitingNewFood) then
 mScore = mScore + mMultiplier
 if isHost then
 gpu.setBackground(0x2E7D32)
 gpu.set(mFood.x, mFood.y, "  ")
 mFood = {x = math.random(4, width - 5), y = math.random(4, height - 4)}
 else
-eatCooldown = now + 0.45
-ateFlag = "ATE"
+waitingNewFood = true
+guestEats = guestEats + 1
 end
 else
 local tail = table.remove(mySnake)
@@ -389,8 +394,7 @@ if not waitAck then
 lastPingSent = now
 waitAck = true
 end
-modem.send(masterAddr, PORT, "GAME_STATE", table.concat(ser, ";"), mFood.x, mFood.y, mScore, ateFlag)
-ateFlag = ""
+modem.send(masterAddr, PORT, "GAME_STATE", table.concat(ser, ";"), mFood.x, mFood.y, mScore, guestEats)
 drawAll()
 drawHUD(ping)
 end
