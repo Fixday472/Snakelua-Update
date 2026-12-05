@@ -43,8 +43,8 @@ gpu.setResolution(width, height)
 -- ==========================================
 -- ВЕРСИЯ И ССЫЛКА НА GITHUB
 -- ==========================================
-local VERSION = "2.6"
-local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
+local VERSION = "2.9"
+local GITHUB_URL = "https://githubusercontent.com"
 local isUpdateExist = false
 local netStatus = nil
 
@@ -159,14 +159,14 @@ local function exitGame(msg, color)
 end
 
 -- ==========================================
--- ONLINE MASTER (БЕЗ МАГАЗИНА)
+-- ONLINE MASTER (ОПТИМИЗИРОВАННЫЙ ТРАФИК)
 -- ==========================================
 local function runOnlineGame(modem, masterAddr, PORT, isHost)
   drawArena(0x1B5E20)
   local mySnake, peerSnake = {}, {}
   local mdx, mdy = isHost and 1 or -1, 0
   local mScore, enemyScore = 0, 0
-  local mFood, mSpeed, waitingNewFood, guestEats, lastGuestEats = {x = 25, y = 10}, 0.15, false, 0, 0
+  local mFood, mSpeed, waitingNewFood, guestEats, lastGuestEats = {x = 25, y = 10}, 0.18, false, 0, 0
   local myColor = isHost and 0x000000 or 0x00E5FF
   local peerColor = isHost and 0x00E5FF or 0x000000
 
@@ -201,6 +201,7 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
   end
 
   local lastPkt, lastPeer, lastPingSent, ping, waitAck, lastMove = computer.uptime(), computer.uptime(), computer.uptime(), 50, false, computer.uptime()
+  local lastSentPayload, lastSentTime = "", 0
 
   local function onPacket(cmd, p1, p2, p3, p4, p5, now)
     lastPkt = now
@@ -262,15 +263,19 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
         exitGame(string.format("Match over! You: %d | Enemy: %d", mScore, enemyScore))
       end
     elseif id == "modem_message" and a2 == PORT and a1 == masterAddr then
-      onPacket(cmd, p1, p2, p3, p4, p5, now)
-    end
-
-    while true do
-      local mEv, _, mS, mP, _, mC, mp1, mp2, mp3, mp4, mp5 = event.pull(0, "modem_message")
-      if not mEv then break end
-      if mP == PORT and mS == masterAddr then
-        onPacket(mC, mp1, mp2, mp3, mp4, mp5, computer.uptime())
+      local latestCmd, lp1, lp2, lp3, lp4, lp5 = cmd, p1, p2, p3, p4, p5
+      while true do
+        local mEv, _, mS, mP, _, mC, mp1, mp2, mp3, mp4, mp5 = event.pull(0, "modem_message")
+        if not mEv then break end
+        if mP == PORT and mS == masterAddr then
+          if mC == "server_m" or mC == "FORCE_STOP" or mC == "PEER_LEFT" then
+            onPacket(mC, mp1, mp2, mp3, mp4, mp5, computer.uptime())
+          elseif mC == "PEER_STATE" then
+            latestCmd, lp1, lp2, lp3, lp4, lp5 = mC, mp1, mp2, mp3, mp4, mp5
+          end
+        end
       end
+      onPacket(latestCmd, lp1, lp2, lp3, lp4, lp5, computer.uptime())
     end
 
     now = computer.uptime()
@@ -282,7 +287,7 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
     if silence >= 15.0 then
       exitGame("No Server Signal")
     end
-    if (now - lastPeer >= 4.0) and (silence < 2.0) then
+    if (now - lastPeer >= 4.5) and (silence < 2.0) then
       modem.send(masterAddr, PORT, "LEAVE_SESSION")
       exitGame(string.format("Opponent disconnected! You: %d | Enemy: %d", mScore, enemyScore))
     end
@@ -303,13 +308,13 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
       else
         table.insert(mySnake, 1, head)
         if (head.x == mFood.x or head.x == mFood.x + 1) and head.y == mFood.y and (isHost or not waitingNewFood) then
-          mScore = mScore + 1
-          if isHost then
-            gpu.setBackground(0x2E7D32)
-            gpu.set(mFood.x, mFood.y, "  ")
-            mFood = {x = math.random(4, width - 5), y = math.random(4, height - 4)}
-          else
-            waitingNewFood = true
+mScore = mScore + 1
+if isHost then
+gpu.setBackground(0x2E7D32)
+gpu.set(mFood.x, mFood.y, "  ")
+mFood = {x = math.random(4, width - 5), y = math.random(4, height - 4)}
+else
+waitingNewFood = true
 guestEats = guestEats + 1
 end
 else
@@ -322,11 +327,17 @@ local ser = {}
 for _, p in ipairs(mySnake) do
 table.insert(ser, p.x .. "," .. p.y)
 end
+local snakeStr = table.concat(ser, ";")
+local payloadKey = snakeStr .. "|" .. mFood.x .. "|" .. mFood.y .. "|" .. mScore .. "|" .. guestEats
+if payloadKey ~= lastSentPayload or (now - lastSentTime >= 1.2) then
+lastSentPayload = payloadKey
+lastSentTime = now
 if not waitAck then
 lastPingSent = now
 waitAck = true
 end
-modem.send(masterAddr, PORT, "GAME_STATE", table.concat(ser, ";"), mFood.x, mFood.y, mScore, guestEats)
+modem.send(masterAddr, PORT, "GAME_STATE", snakeStr, mFood.x, mFood.y, mScore, guestEats)
+end
 drawAll()
 drawHUD(ping)
 end
@@ -347,7 +358,7 @@ modem.open(PORT)
 gpu.setBackground(0x000000); gpu.setForeground(0xFFFFFF); term.clear()
 gpu.set(12, 10, "Connecting to Online Master...")
 modem.broadcast(PORT, "PING_MASTER")
-local masterAddr, status, deadline = nil, nil, computer.uptime() + 2.0
+local masterAddr, status, deadline = nil, nil, computer.uptime() + 4.0
 while computer.uptime() < deadline do
 local ev, _, sender, port, _, cmd = event.pull(0.5, "modem_message")
 if ev and port == PORT and (cmd == "server_is_alive" or cmd == "server_m") then
@@ -375,8 +386,12 @@ for i = 1, 6 do
 local y, srv = 2 + (i * 2), serverList[i]
 if srv then
 gpu.setBackground(0x263238); gpu.fill(3, y, width - 4, 1, " "); gpu.setForeground(0xFFFFFF)
-gpu.set(4, y, string.format("%d. SSID: %s", i, srv.host:sub(1, 22) .. "..."))
+gpu.set(4, y, string.format("%d. SSID: %s", i, srv.host:sub(1, 20) .. ".."))
+if srv.status == "In Queue" then
+gpu.setBackground(0xF57F17); gpu.set(width - 10, y, " [QUEUE] ")
+else
 gpu.setBackground(0x2E7D32); gpu.set(width - 9, y, " [JOIN] ")
+end
 else
 gpu.setBackground(0x000000); gpu.fill(3, y, width - 4, 1, " ")
 end
@@ -388,8 +403,8 @@ local lastRef = computer.uptime()
 while true do
 local ev, _, a1, a2, _, cmd, data = event.pull(0.25)
 local now = computer.uptime()
-if now - lastSeen > 3.0 then return abort("Server answering timedout", 0xFF5252) end
-if now - lastRef >= 1.0 then lastRef = now; modem.send(masterAddr, PORT, "GET_SERVERS") end
+if now - lastSeen > 4.5 then return abort("Server answering timedout", 0xFF5252) end
+if now - lastRef >= 1.5 then lastRef = now; modem.send(masterAddr, PORT, "GET_SERVERS") end
 if ev == "modem_message" and a2 == PORT and a1 == masterAddr then
 lastSeen = now
 if cmd == "server_m" then return abort("server in maintenance", 0xFFEB3B)
@@ -397,8 +412,8 @@ elseif cmd == "SERVER_LIST" then
 serverList = {}
 if data and data ~= "" then
 for item in data:gmatch("([^;]+)") do
-local id, host = item:match("^(%d+)|(.+)$")
-if id then table.insert(serverList, {id = tonumber(id), host = host}) end
+local id, host, st = item:match("^(%d+)|([^|]+)|?(.*)$")
+if id then table.insert(serverList, {id = tonumber(id), host = host, status = st ~= "" and st or "Waiting..."}) end
 end
 end
 drawBars()
@@ -407,29 +422,59 @@ elseif ev == "key_down" then
 if a2 == keyboard.keys.q or a1 == 113 then return false
 elseif a2 == keyboard.keys.c or a1 == 99 then
 modem.send(masterAddr, PORT, "CREATE_SERVER")
-local created, ack = false, computer.uptime() + 2.0
+local created, roomStatus, qPos, ack = false, "Waiting...", 1, computer.uptime() + 3.0
 while computer.uptime() < ack do
-local cE, _, cS, cP, _, cC = event.pull(0.5, "modem_message")
+local cE, _, cS, cP, _, cC, _, cSt, cPos = event.pull(0.5, "modem_message")
 if cE and cP == PORT and cS == masterAddr then
 lastSeen = computer.uptime()
-if cC == "SERVER_CREATED" then created = true; break
+if cC == "SERVER_CREATED" then created, roomStatus, qPos = true, cSt or "Waiting...", tonumber(cPos) or 1; break
 elseif cC == "server_m" then return abort("server in maintenance", 0xFFEB3B) end
 end
 end
 if not created then return abort("Server answering timedout", 0xFF5252) end
+local function drawHostScreen(st, pos, hasGuest)
 gpu.setBackground(0x000000); term.clear()
-gpu.set(10, 8, "Server created! Waiting for player...")
-gpu.set(10, 10, "Your SSID: " .. modem.address:sub(1, 24) .. "...")
-gpu.set(10, 12, "Press [Q] to cancel")
+gpu.setForeground(0x00E676)
+gpu.set(8, 5, "Lobby created!")
+gpu.setForeground(0xFFFFFF)
+gpu.set(8, 7, "Your SSID: " .. modem.address:sub(1, 24) .. "...")
+if st == "In Queue" or st == "Queued (2/2)" then
+gpu.setForeground(0xFFEB3B)
+gpu.set(8, 9, "Status: You are in queue (#" .. tostring(pos or 1) .. ")")
+if hasGuest then
+gpu.setForeground(0x00E676)
+gpu.set(8, 11, "Player joined! Game Started soon...")
+else
+gpu.setForeground(0x9E9E9E)
+gpu.set(8, 11, "Waiting for player & free slot...")
+end
+else
+gpu.setForeground(0x00E676)
+gpu.set(8, 9, "Status: Ready! Waiting for player...")
+end
+gpu.setForeground(0xFFFFFF)
+gpu.set(8, 14, "Press [Q] to cancel")
+end
+local hasGuest = false
+drawHostScreen(roomStatus, qPos, hasGuest)
+local lastHb = computer.uptime()
 while true do
-local wE, _, wA1, wA2, _, wC = event.pull(0.25)
-if computer.uptime() - lastSeen > 3.0 then return abort("Server answering timedout", 0xFF5252) end
+local wE, _, wA1, wA2, _, wC, wP1, wP2, wP3 = event.pull(0.25)
+local wNow = computer.uptime()
+if wNow - lastSeen > 4.5 then return abort("Server answering timedout", 0xFF5252) end
+if wNow - lastHb >= 1.5 then
+lastHb = wNow
+modem.send(masterAddr, PORT, "WAIT_HEARTBEAT")
+end
 if wE == "key_down" and (wA2 == keyboard.keys.q or wA1 == 113) then
 modem.send(masterAddr, PORT, "LEAVE_SESSION"); break
 elseif wE == "modem_message" and wA2 == PORT and wA1 == masterAddr then
-lastSeen = computer.uptime()
+lastSeen = wNow
 if wC == "server_m" then return abort("server in maintenance", 0xFFEB3B)
 elseif wC == "FORCE_STOP" then exitGame("The game is over by console")
+elseif wC == "ROOM_STATUS" then
+roomStatus, qPos, hasGuest = wP1, tonumber(wP2) or 1, (wP3 == true)
+drawHostScreen(roomStatus, qPos, hasGuest)
 elseif wC == "START_MATCH" then runOnlineGame(modem, masterAddr, PORT, true); return true end
 end
 end
@@ -438,18 +483,59 @@ elseif a1 and a1 >= 49 and a1 <= 57 then
 local srv = serverList[a1 - 48]
 if srv then
 modem.send(masterAddr, PORT, "JOIN_SERVER", srv.id)
-local jd, matched = computer.uptime() + 2.5, false
+local jd, matched, inQueue, qPos = computer.uptime() + 3.5, false, false, 1
 while computer.uptime() < jd do
-local jE, _, jS, jP, _, jC = event.pull(0.5, "modem_message")
+local jE, _, jS, jP, _, jC, jp1 = event.pull(0.5, "modem_message")
 if jE and jP == PORT and jS == masterAddr then
 lastSeen = computer.uptime()
 if jC == "START_MATCH" then matched = true; break
+elseif jC == "JOINED_QUEUE" then inQueue, qPos = true, tonumber(jp1) or 1; break
 elseif jC == "server_m" then return abort("server in maintenance", 0xFFEB3B)
 elseif jC == "JOIN_FAILED" then break end
 end
 end
-if matched then runOnlineGame(modem, masterAddr, PORT, false); return true
-else modem.send(masterAddr, PORT, "GET_SERVERS") end
+if matched then
+runOnlineGame(modem, masterAddr, PORT, false); return true
+elseif inQueue then
+local function drawGuestQueueScreen(pos)
+gpu.setBackground(0x000000); term.clear()
+gpu.setForeground(0x00E676)
+gpu.set(10, 7, "Game Started soon")
+gpu.setForeground(0xFFEB3B)
+gpu.set(10, 9, "Status: In queue (#" .. tostring(pos or 1) .. ")")
+gpu.setForeground(0xFFFFFF)
+gpu.set(10, 12, "Press [Q] to leave queue")
+end
+drawGuestQueueScreen(qPos)
+local lastHb = computer.uptime()
+while true do
+local qE, _, qA1, qA2, _, qC, qp1, qp2 = event.pull(0.25)
+local qNow = computer.uptime()
+if qNow - lastSeen > 4.5 then return abort("Server answering timedout", 0xFF5252) end
+if qNow - lastHb >= 1.5 then
+lastHb = qNow
+modem.send(masterAddr, PORT, "WAIT_HEARTBEAT")
+end
+if qE == "key_down" and (qA2 == keyboard.keys.q or qA1 == 113) then
+modem.send(masterAddr, PORT, "LEAVE_SESSION"); break
+elseif qE == "modem_message" and qA2 == PORT and qA1 == masterAddr then
+lastSeen = qNow
+if qC == "server_m" then return abort("server in maintenance", 0xFFEB3B)
+elseif qC == "FORCE_STOP" then exitGame("The game is over by console")
+elseif qC == "PEER_LEFT" then
+abort("Host closed the lobby", 0xFF5252); break
+elseif qC == "ROOM_STATUS" then
+qPos = tonumber(qp2) or 1
+drawGuestQueueScreen(qPos)
+elseif qC == "START_MATCH" then
+runOnlineGame(modem, masterAddr, PORT, false); return true
+end
+end
+end
+drawLobby(); modem.send(masterAddr, PORT, "GET_SERVERS")
+else
+modem.send(masterAddr, PORT, "GET_SERVERS")
+end
 end
 end
 end
