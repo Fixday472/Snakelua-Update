@@ -43,8 +43,8 @@ gpu.setResolution(width, height)
 -- ==========================================
 -- ВЕРСИЯ И ССЫЛКА НА GITHUB
 -- ==========================================
-local VERSION = "2.5"
-local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
+local VERSION = "2.6"
+local GITHUB_URL = "https://githubusercontent.com"
 local isUpdateExist = false
 local netStatus = nil
 
@@ -159,19 +159,18 @@ local function exitGame(msg, color)
 end
 
 -- ==========================================
--- ONLINE MASTER
+-- ONLINE MASTER (БЕЗ МАГАЗИНА)
 -- ==========================================
 local function runOnlineGame(modem, masterAddr, PORT, isHost)
   drawArena(0x1B5E20)
   local mySnake, peerSnake = {}, {}
   local mdx, mdy = isHost and 1 or -1, 0
-  local mScore, enemyScore, mMultiplier, mShields, mShieldsBought = 0, 0, 1, 0, 0
-  local mFood, mSpeed, inShop, waitingNewFood, guestEats, lastGuestEats = {x = 25, y = 10}, 0.15, false, false, 0, 0
+  local mScore, enemyScore = 0, 0
+  local mFood, mSpeed, waitingNewFood, guestEats, lastGuestEats = {x = 25, y = 10}, 0.15, false, 0, 0
   local myColor = isHost and 0x000000 or 0x00E5FF
   local peerColor = isHost and 0x00E5FF or 0x000000
 
   local function drawAll()
-    if inShop then return end
     gpu.setBackground(0x2E7D32)
     gpu.setForeground(0xFFFFFF)
     gpu.set(mFood.x, mFood.y, "🍎")
@@ -182,10 +181,9 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
   end
 
   local function drawHUD(ping)
-    if inShop then return end
     gpu.setBackground(0x1B5E20)
     gpu.setForeground(0xFFFFFF)
-    local txt = string.format(" [%s] You:%d | Enemy:%d | Sh:%d | %dms ", isHost and "HOST" or "GUEST", mScore, enemyScore, mShields, ping)
+    local txt = string.format(" [%s] You:%d | Enemy:%d | %dms ", isHost and "HOST" or "GUEST", mScore, enemyScore, ping)
     gpu.set(2, 1, txt)
     if 2 + #txt < width then gpu.fill(2 + #txt, 1, width - (2 + #txt), 1, "═") end
     gpu.set(width, 1, "║")
@@ -196,33 +194,10 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
     for _, p in ipairs(mySnake) do
       if p.x > 1 and p.x < width and p.y > 1 and p.y < height then gpu.set(p.x, p.y, " ") end
     end
-    if mShields > 0 then
-      mShields = mShields - 1
-      local len = #mySnake
-      mySnake = {}
-      for i = 0, len - 1 do table.insert(mySnake, {x = 25 - i, y = 10}) end
-      mdx, mdy = 1, 0
-    else
-      mScore, mMultiplier = 0, 1
-      mySnake = isHost and {{x = 12, y = 10}, {x = 11, y = 10}, {x = 10, y = 10}} or {{x = 38, y = 10}, {x = 39, y = 10}, {x = 40, y = 10}}
-      mdx, mdy = isHost and 1 or -1, 0
-    end
+    mScore = 0
+    mySnake = isHost and {{x = 12, y = 10}, {x = 11, y = 10}, {x = 10, y = 10}} or {{x = 38, y = 10}, {x = 39, y = 10}, {x = 40, y = 10}}
+    mdx, mdy = isHost and 1 or -1, 0
     drawAll()
-  end
-
-  local function drawShop(msg)
-    gpu.setBackground(0x1A237E)
-    gpu.setForeground(0xFFFFFF)
-    gpu.fill(5, 3, width - 8, height - 5, " ")
-    gpu.set(7, 4, "=== ONLINE SHOP ([1-3] Buy, [Z] Exit) ===")
-    gpu.set(7, 6, "You: " .. mScore .. "   |   Enemy: " .. enemyScore)
-    gpu.set(7, 9, "1. Speed Boost [Cost: 5] - Faster snake")
-    gpu.set(7, 11, "2. Score Multiplier [Cost: 10] - Now: x" .. mMultiplier)
-    gpu.set(7, 13, mShieldsBought >= 2 and ("3. Save Shield [MAX OUT] - Active: " .. mShields) or ("3. Save Shield [Cost: 15] - Bought: " .. mShieldsBought .. "/2"))
-    if msg then
-      gpu.setForeground(0xFFEB3B)
-      gpu.set(7, 16, msg)
-    end
   end
 
   local lastPkt, lastPeer, lastPingSent, ping, waitAck, lastMove = computer.uptime(), computer.uptime(), computer.uptime(), 50, false, computer.uptime()
@@ -242,10 +217,8 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
     elseif cmd == "PEER_STATE" and p1 then
       lastPeer = now
       if p4 then enemyScore = tonumber(p4) or enemyScore end
-      if not inShop then
-        gpu.setBackground(0x2E7D32)
-        for _, p in ipairs(peerSnake) do gpu.set(p.x, p.y, " ") end
-      end
+      gpu.setBackground(0x2E7D32)
+      for _, p in ipairs(peerSnake) do gpu.set(p.x, p.y, " ") end
       peerSnake = {}
       for px, py in p1:gmatch("(%d+),(%d+)") do
         table.insert(peerSnake, {x = tonumber(px), y = tonumber(py)})
@@ -254,19 +227,15 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
         local gEats = tonumber(p5) or 0
         if gEats > lastGuestEats then
           lastGuestEats = gEats
-          if not inShop then
-            gpu.setBackground(0x2E7D32)
-            gpu.set(mFood.x, mFood.y, "  ")
-          end
+          gpu.setBackground(0x2E7D32)
+          gpu.set(mFood.x, mFood.y, "  ")
           mFood = {x = math.random(4, width - 5), y = math.random(4, height - 4)}
         end
       elseif p2 and p3 then
         local fx, fy = tonumber(p2), tonumber(p3)
         if fx and fy and (fx ~= mFood.x or fy ~= mFood.y) then
-          if not inShop then
-            gpu.setBackground(0x2E7D32)
-            gpu.set(mFood.x, mFood.y, "  ")
-          end
+          gpu.setBackground(0x2E7D32)
+          gpu.set(mFood.x, mFood.y, "  ")
           mFood.x, mFood.y = fx, fy
           waitingNewFood = false
         end
@@ -284,106 +253,69 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
     local now = computer.uptime()
 
     if id == "key_down" then
-      if inShop then
-        if a2 == keyboard.keys.one or a1 == 49 then
-          if mScore >= 5 then
-            mScore = mScore - 5
-            mSpeed = math.max(0.06, mSpeed - 0.02)
-            drawShop("Purchased: Speed Boost!")
+      if (a2 == keyboard.keys.up or a1 == 119) and mdy == 0 then mdx, mdy = 0, -1
+      elseif (a2 == keyboard.keys.down or a1 == 115) and mdy == 0 then mdx, mdy = 0, 1
+      elseif (a2 == keyboard.keys.left or a1 == 97) and mdx == 0 then mdx, mdy = -1, 0
+      elseif (a2 == keyboard.keys.right or a1 == 100) and mdx == 0 then mdx, mdy = 1, 0
+      elseif a2 == keyboard.keys.q then
+        modem.send(masterAddr, PORT, "LEAVE_SESSION")
+        exitGame(string.format("Match over! You: %d | Enemy: %d", mScore, enemyScore))
+      end
+    elseif id == "modem_message" and a2 == PORT and a1 == masterAddr then
+      onPacket(cmd, p1, p2, p3, p4, p5, now)
+    end
+
+    while true do
+      local mEv, _, mS, mP, _, mC, mp1, mp2, mp3, mp4, mp5 = event.pull(0, "modem_message")
+      if not mEv then break end
+      if mP == PORT and mS == masterAddr then
+        onPacket(mC, mp1, mp2, mp3, mp4, mp5, computer.uptime())
+      end
+    end
+
+    now = computer.uptime()
+    local silence = now - lastPkt
+    if silence > 1.0 then
+      ping = math.floor(silence * 1000)
+      drawHUD(ping)
+    end
+    if silence >= 15.0 then
+      exitGame("No Server Signal")
+    end
+    if (now - lastPeer >= 4.0) and (silence < 2.0) then
+      modem.send(masterAddr, PORT, "LEAVE_SESSION")
+      exitGame(string.format("Opponent disconnected! You: %d | Enemy: %d", mScore, enemyScore))
+    end
+
+    if (now - lastMove >= mSpeed) and (silence < 0.8) then
+      lastMove = now
+      local head = {x = mySnake[1].x + mdx, y = mySnake[1].y + mdy}
+      local crash = (head.x <= 1 or head.x >= width or head.y <= 1 or head.y >= height)
+      for _, p in ipairs(mySnake) do
+        if head.x == p.x and head.y == p.y then crash = true; break end
+      end
+      for _, p in ipairs(peerSnake) do
+        if head.x == p.x and head.y == p.y then crash = true; break end
+      end
+
+      if crash then
+        respawn()
+      else
+        table.insert(mySnake, 1, head)
+        if (head.x == mFood.x or head.x == mFood.x + 1) and head.y == mFood.y and (isHost or not waitingNewFood) then
+          mScore = mScore + 1
+          if isHost then
+            gpu.setBackground(0x2E7D32)
+            gpu.set(mFood.x, mFood.y, "  ")
+            mFood = {x = math.random(4, width - 5), y = math.random(4, height - 4)}
           else
-            drawShop("Not enough score!")
-          end
-        elseif a2 == keyboard.keys.two or a1 == 50 then
-          if mScore >= 10 then
-            mScore = mScore - 10
-            mMultiplier = mMultiplier + 1
-            drawShop("Purchased: Multiplier x" .. mMultiplier .. "!")
-          else
-            drawShop("Not enough score!")
-          end
-        elseif a2 == keyboard.keys.three or a1 == 51 then
-          if mShieldsBought >= 2 then
-            drawShop("Maximum shields reached!")
-          elseif mScore >= 15 then
-            mScore = mScore - 15
-            mShields = mShields + 1
-            mShieldsBought = mShieldsBought + 1
-            drawShop("Purchased: Save Shield!")
-          else
-            drawShop("Not enough score!")
-          end
-        elseif a2 == keyboard.keys.z or a1 == 122 then
-          inShop = false
-          drawArena(0x1B5E20)
-          drawAll()
-drawHUD(ping)
-end
-else
-if (a2 == keyboard.keys.up or a1 == 119) and mdy == 0 then mdx, mdy = 0, -1
-elseif (a2 == keyboard.keys.down or a1 == 115) and mdy == 0 then mdx, mdy = 0, 1
-elseif (a2 == keyboard.keys.left or a1 == 97) and mdx == 0 then mdx, mdy = -1, 0
-elseif (a2 == keyboard.keys.right or a1 == 100) and mdx == 0 then mdx, mdy = 1, 0
-elseif a2 == keyboard.keys.p or a1 == 112 then
-inShop = true
-drawShop()
-elseif a2 == keyboard.keys.q then
-modem.send(masterAddr, PORT, "LEAVE_SESSION")
-exitGame(string.format("Match over! You: %d | Enemy: %d", mScore, enemyScore))
-end
-end
-elseif id == "modem_message" and a2 == PORT and a1 == masterAddr then
-onPacket(cmd, p1, p2, p3, p4, p5, now)
-end
-while true do
-local mEv, _, mS, mP, _, mC, mp1, mp2, mp3, mp4, mp5 = event.pull(0, "modem_message")
-if not mEv then break end
-if mP == PORT and mS == masterAddr then
-onPacket(mC, mp1, mp2, mp3, mp4, mp5, computer.uptime())
-end
-end
-now = computer.uptime()
-local silence = now - lastPkt
-if silence > 1.0 then
-ping = math.floor(silence * 1000)
-drawHUD(ping)
-end
-if silence >= 15.0 then
-exitGame("No Server Signal")
-end
-if (now - lastPeer >= 4.0) and (silence < 2.0) then
-modem.send(masterAddr, PORT, "LEAVE_SESSION")
-exitGame(string.format("Opponent disconnected! You: %d | Enemy: %d", mScore, enemyScore))
-end
-if (now - lastMove >= mSpeed) and (silence < 0.8) then
-lastMove = now
-if not inShop then
-local head = {x = mySnake[1].x + mdx, y = mySnake[1].y + mdy}
-local crash = (head.x <= 1 or head.x >= width or head.y <= 1 or head.y >= height)
-for _, p in ipairs(mySnake) do
-if head.x == p.x and head.y == p.y then crash = true; break end
-end
-for _, p in ipairs(peerSnake) do
-if head.x == p.x and head.y == p.y then crash = true; break end
-end
-if crash then
-respawn()
-else
-table.insert(mySnake, 1, head)
-if (head.x == mFood.x or head.x == mFood.x + 1) and head.y == mFood.y and (isHost or not waitingNewFood) then
-mScore = mScore + mMultiplier
-if isHost then
-gpu.setBackground(0x2E7D32)
-gpu.set(mFood.x, mFood.y, "  ")
-mFood = {x = math.random(4, width - 5), y = math.random(4, height - 4)}
-else
-waitingNewFood = true
+            waitingNewFood = true
 guestEats = guestEats + 1
 end
 else
 local tail = table.remove(mySnake)
 gpu.setBackground(0x2E7D32)
 gpu.set(tail.x, tail.y, " ")
-end
 end
 end
 local ser = {}
