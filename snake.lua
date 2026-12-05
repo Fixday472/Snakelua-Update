@@ -1,4 +1,3 @@
--- game for opencomputers!!!!!
 local component = require("component")
 local computer = require("computer")
 local term = require("term")
