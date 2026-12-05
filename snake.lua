@@ -1,9 +1,11 @@
+-- game for opencomputers!!!!!
 local component = require("component")
 local computer = require("computer")
 local term = require("term")
 local event = require("event")
 local keyboard = require("keyboard")
 local fs = require("filesystem")
+local process = require("process")
 
 -- Component Required
 if not component.isAvailable("gpu") then
@@ -18,7 +20,7 @@ if gpu.maxDepth() < 8 then
   return
 end
 
-local script_path = os.getenv("_") or "/home/snake.lua"
+local script_path = process.info().path or os.getenv("_") or "/home/snake.lua"
 local current_drive = fs.get(script_path).address
 local system_drive = fs.get("/").address
 
@@ -46,7 +48,7 @@ local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/
 local isUpdateExist = false
 local netStatus = nil
 
--- Точная проверка обновлений и HTTP-кодов (200 / 404) через Internet Card
+-- Точная проверка обновлений и HTTP-кодов (200 / 404) без кэширования CDN
 local function checkGitHubUpdate()
   if not component.isAvailable("internet") then
     isUpdateExist = false
@@ -55,7 +57,8 @@ local function checkGitHubUpdate()
   end
 
   local inet = component.internet
-  local okReq, req = pcall(inet.request, GITHUB_URL)
+  local noCacheUrl = GITHUB_URL .. "?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
+  local okReq, req = pcall(inet.request, noCacheUrl)
   if not okReq or not req then
     isUpdateExist = false
     netStatus = "No Internet Connection"
@@ -335,16 +338,14 @@ local function startOnlineMaster()
     term.clear()
     gpu.set(7, 10, "Tier 2 Wireless Card is required!")
     os.sleep(2)
-    return false
-  end
-
-  local PORT = 2026
-  modem.open(PORT)
-
-  gpu.setBackground(0x000000)
-  gpu.setForeground(0xFFFFFF)
-  term.clear()
-  gpu.set(12, 10, "Connecting to Online Master...")
+return false
+end
+local PORT = 2026
+modem.open(PORT)
+gpu.setBackground(0x000000)
+gpu.setForeground(0xFFFFFF)
+term.clear()
+gpu.set(12, 10, "Connecting to Online Master...")
 modem.broadcast(PORT, "PING_MASTER")
 local masterAddr = nil
 local serverStatus = nil
