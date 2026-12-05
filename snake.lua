@@ -43,7 +43,7 @@ gpu.setResolution(width, height)
 -- ==========================================
 -- ССЫЛКА НА GITHUB (МЕНЯТЬ ТОЛЬКО ЗДЕСЬ)
 -- ==========================================
-local GITHUB_URL = "https://githubusercontent.com"
+local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
 local isUpdateExist = false
 local netStatus = nil
 
