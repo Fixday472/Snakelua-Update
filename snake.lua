@@ -42,7 +42,7 @@ gpu.setResolution(width, height)
 -- ==========================================
 -- ВЕРСИЯ И ССЫЛКА НА GITHUB
 -- ==========================================
-local VERSION = "3.0"
+local VERSION = "3.4"
 local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
 local isUpdateExist = false
 local netStatus = nil
@@ -157,10 +157,15 @@ local function exitGame(msg, color)
   os.exit()
 end
 
+local function formatBanText(val)
+  if tostring(val) == "UNLIMITED" then return "UNLIMITED / Permanent" end
+  return tostring(val or 2) .. " game days"
+end
+
 -- ==========================================
--- ONLINE MASTER (3 ИГРЫ + 2 ОЧЕРЕДЬ)
+-- ONLINE MASTER (ANTICHEAT + REPORT [R])
 -- ==========================================
-local function runOnlineGame(modem, masterAddr, PORT, isHost)
+local function runOnlineGame(modem, masterAddr, enemyAddr, PORT, isHost)
   drawArena(0x1B5E20)
   local mySnake, peerSnake = {}, {}
   local mdx, mdy = isHost and 1 or -1, 0
@@ -168,8 +173,11 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
   local mFood, mSpeed, waitingNewFood, guestEats, lastGuestEats = {x = 25, y = 10}, 0.24, false, 0, 0
   local myColor = isHost and 0x000000 or 0x00E5FF
   local peerColor = isHost and 0x00E5FF or 0x000000
+  local inReport = false
+  local reportSent = false
 
   local function drawAll()
+    if inReport then return end
     gpu.setBackground(0x2E7D32)
     gpu.setForeground(0xFFFFFF)
     gpu.set(mFood.x, mFood.y, "🍎")
@@ -180,13 +188,58 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
   end
 
   local function drawHUD(ping)
+    if inReport then return end
     gpu.setBackground(0x1B5E20)
     gpu.setForeground(0xFFFFFF)
-    local txt = string.format(" [%s] You:%d | Enemy:%d | %dms ", isHost and "HOST" or "GUEST", mScore, enemyScore, ping)
+    local txt = string.format(" [%s] You:%d | Enemy:%d | [R]Rep | %dms ", isHost and "HOST" or "GUEST", mScore, enemyScore, ping)
     gpu.set(2, 1, txt)
     if 2 + #txt < width then gpu.fill(2 + #txt, 1, width - (2 + #txt), 1, "═") end
     gpu.set(width, 1, "║")
   end
+
+  local function drawReportWindow(inputText, statusMsg)
+    gpu.setBackground(0x121212)
+    gpu.setForeground(0xFFFFFF)
+    gpu.fill(4, 3, width - 6, height - 5, " ")
+    gpu.setBackground(0xB71C1C)
+    gpu.fill(4, 3, width - 6, 1, " ")
+    gpu.set(6, 3, "=== ПОДАТЬ ЖАЛОБУ ([Z] Закрыть) ===")
+
+    gpu.setBackground(0x121212)
+    gpu.setForeground(0x9E9E9E)
+    gpu.set(6, 5, "Выберите цель (подсвечен соперник):")
+
+    gpu.setBackground(0x263238)
+    gpu.fill(6, 7, width - 10, 1, " ")
+    gpu.setForeground(0x00E676)
+    gpu.set(7, 7, "> Enemy SSID: " .. tostring(enemyAddr or "Unknown"):sub(1, 24) .. "..")
+
+    gpu.setBackground(0x121212)
+    gpu.setForeground(0xFFFFFF)
+    gpu.set(6, 10, "Причина жалобы ([Enter] Отправить):")
+    gpu.setBackground(0x000000)
+    gpu.fill(6, 11, width - 10, 1, " ")
+    gpu.setForeground(0xFFEB3B)
+    gpu.set(7, 11, "> " .. inputText .. "_")
+
+    if statusMsg then
+      gpu.setBackground(0x121212)
+      gpu.setForeground(0x00E676)
+      gpu.set(6, 14, statusMsg)
+    end
+  end
+
+  local function sendSyncState(now, forceSend)
+    local ser = {}
+    for _, p in ipairs(mySnake) do
+      table.insert(ser, p.x .. "," .. p.y)
+    end
+    local snakeStr = table.concat(ser, ";")
+    modem.send(masterAddr, PORT, "GAME_STATE", snakeStr, mFood.x, mFood.y, mScore, guestEats)
+    return snakeStr .. "|" .. mFood.x .. "|" .. mFood.y .. "|" .. mScore .. "|" .. guestEats
+  end
+
+  local lastSentPayload, lastSentTime = "", 0
 
   local function respawn()
     gpu.setBackground(0x2E7D32)
@@ -196,11 +249,13 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
     mScore = 0
     mySnake = isHost and {{x = 12, y = 10}, {x = 11, y = 10}, {x = 10, y = 10}} or {{x = 38, y = 10}, {x = 39, y = 10}, {x = 40, y = 10}}
     mdx, mdy = isHost and 1 or -1, 0
+    lastSentTime = computer.uptime()
+    lastSentPayload = sendSyncState(lastSentTime, true)
     drawAll()
   end
 
   local lastPkt, lastPeer, lastPingSent, ping, waitAck, lastMove = computer.uptime(), computer.uptime(), computer.uptime(), 50, false, computer.uptime()
-  local lastSentPayload, lastSentTime = "", 0
+  local reportBuffer = ""
 
   local function onPacket(cmd, p1, p2, p3, p4, p5, now)
     lastPkt = now
@@ -210,6 +265,12 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
     end
     if cmd == "server_m" then
       exitGame("Match Cancelled Server in maintenance", 0xFFEB3B)
+    elseif cmd == "EXPLOIT_BANNED" then
+      exitGame("Match Cancelled\nSystem Noticed Exploit Active\nYou Banned! (" .. formatBanText(p1) .. ")", 0xFF5252)
+    elseif cmd == "MATCH_CANCELLED_ENEMY_EXPLOIT" then
+      exitGame("Match Cancelled\nAnticheat System Noticed Exploit in your enemy", 0xFFEB3B)
+    elseif cmd == "YOU_BANNED" then
+      exitGame("You Banned! (" .. formatBanText(p1) .. ")", 0xFF5252)
     elseif cmd == "FORCE_STOP" then
       exitGame("The game is over by console")
     elseif cmd == "PEER_LEFT" then
@@ -217,8 +278,10 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
     elseif cmd == "PEER_STATE" and p1 then
       lastPeer = now
       if p4 then enemyScore = tonumber(p4) or enemyScore end
-      gpu.setBackground(0x2E7D32)
-      for _, p in ipairs(peerSnake) do gpu.set(p.x, p.y, " ") end
+      if not inReport then
+        gpu.setBackground(0x2E7D32)
+        for _, p in ipairs(peerSnake) do gpu.set(p.x, p.y, " ") end
+      end
       peerSnake = {}
       for px, py in p1:gmatch("(%d+),(%d+)") do
         table.insert(peerSnake, {x = tonumber(px), y = tonumber(py)})
@@ -227,15 +290,19 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
         local gEats = tonumber(p5) or 0
         if gEats > lastGuestEats then
           lastGuestEats = gEats
-          gpu.setBackground(0x2E7D32)
-          gpu.set(mFood.x, mFood.y, "  ")
+          if not inReport then
+            gpu.setBackground(0x2E7D32)
+            gpu.set(mFood.x, mFood.y, "  ")
+          end
           mFood = {x = math.random(4, width - 5), y = math.random(4, height - 4)}
         end
       elseif p2 and p3 then
         local fx, fy = tonumber(p2), tonumber(p3)
         if fx and fy and (fx ~= mFood.x or fy ~= mFood.y) then
-          gpu.setBackground(0x2E7D32)
-          gpu.set(mFood.x, mFood.y, "  ")
+          if not inReport then
+            gpu.setBackground(0x2E7D32)
+            gpu.set(mFood.x, mFood.y, "  ")
+          end
           mFood.x, mFood.y = fx, fy
           waitingNewFood = false
         end
@@ -250,60 +317,91 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
 
   while true do
     local id, _, a1, a2, _, cmd, p1, p2, p3, p4, p5 = event.pull(math.max(0.01, mSpeed - (computer.uptime() - lastMove)))
-    local now = computer.uptime()
-
-    if id == "key_down" then
-      if (a2 == keyboard.keys.up or a1 == 119) and mdy == 0 then mdx, mdy = 0, -1
-      elseif (a2 == keyboard.keys.down or a1 == 115) and mdy == 0 then mdx, mdy = 0, 1
-      elseif (a2 == keyboard.keys.left or a1 == 97) and mdx == 0 then mdx, mdy = -1, 0
-      elseif (a2 == keyboard.keys.right or a1 == 100) and mdx == 0 then mdx, mdy = 1, 0
-      elseif a2 == keyboard.keys.q then
-        modem.send(masterAddr, PORT, "LEAVE_SESSION")
-        exitGame(string.format("Match over! You: %d | Enemy: %d", mScore, enemyScore))
-      end
-    elseif id == "modem_message" and a2 == PORT and a1 == masterAddr then
-      local latestCmd, lp1, lp2, lp3, lp4, lp5 = cmd, p1, p2, p3, p4, p5
-      while true do
-        local mEv, _, mS, mP, _, mC, mp1, mp2, mp3, mp4, mp5 = event.pull(0, "modem_message")
-        if not mEv then break end
-        if mP == PORT and mS == masterAddr then
-          if mC == "server_m" or mC == "FORCE_STOP" or mC == "PEER_LEFT" then
-            onPacket(mC, mp1, mp2, mp3, mp4, mp5, computer.uptime())
-          elseif mC == "PEER_STATE" then
-            latestCmd, lp1, lp2, lp3, lp4, lp5 = mC, mp1, mp2, mp3, mp4, mp5
-          end
-        end
-      end
-      onPacket(latestCmd, lp1, lp2, lp3, lp4, lp5, computer.uptime())
-    end
-
-    now = computer.uptime()
-    local silence = now - lastPkt
-    if silence > 1.2 then
-      ping = math.floor(silence * 1000)
-      drawHUD(ping)
-    end
-    if silence >= 16.0 then
-      exitGame("No Server Signal")
-    end
-    if (now - lastPeer >= 5.5) and (silence < 2.5) then
-      modem.send(masterAddr, PORT, "LEAVE_SESSION")
-      exitGame(string.format("Opponent disconnected! You: %d | Enemy: %d", mScore, enemyScore))
-    end
-
-    if (now - lastMove >= mSpeed) and (silence < 1.0) then
-      lastMove = now
-      local head = {x = mySnake[1].x + mdx, y = mySnake[1].y + mdy}
-      local crash = (head.x <= 1 or head.x >= width or head.y <= 1 or head.y >= height)
-      for _, p in ipairs(mySnake) do
-        if head.x == p.x and head.y == p.y then crash = true; break end
-      end
-      for _, p in ipairs(peerSnake) do
-        if head.x == p.x and head.y == p.y then crash = true; break end
-      end
-
-      if crash then
-        respawn()
+local now = computer.uptime()
+if id == "key_down" then
+if inReport then
+if a2 == keyboard.keys.z or a1 == 122 or a2 == keyboard.keys.escape then
+inReport = false
+drawArena(0x1B5E20)
+drawAll()
+drawHUD(ping)
+elseif a2 == keyboard.keys.back then
+if #reportBuffer > 0 then
+reportBuffer = reportBuffer:sub(1, -2)
+drawReportWindow(reportBuffer)
+end
+elseif a2 == keyboard.keys.enter or a1 == 13 then
+if not reportSent then
+local finalReason = (#reportBuffer > 0) and reportBuffer or "Exploit / Cheating"
+modem.send(masterAddr, PORT, "SEND_REPORT", enemyAddr, finalReason)
+reportSent = true
+drawReportWindow(reportBuffer, "Жалоба отправлена! Нажмите [Z]")
+else
+drawReportWindow(reportBuffer, "Вы уже отправили жалобу!")
+end
+elseif a1 and a1 >= 32 and a1 <= 126 and #reportBuffer < 32 then
+reportBuffer = reportBuffer .. string.char(a1)
+drawReportWindow(reportBuffer)
+end
+else
+if (a2 == keyboard.keys.up or a1 == 119) and mdy == 0 then mdx, mdy = 0, -1
+elseif (a2 == keyboard.keys.down or a1 == 115) and mdy == 0 then mdx, mdy = 0, 1
+elseif (a2 == keyboard.keys.left or a1 == 97) and mdx == 0 then mdx, mdy = -1, 0
+elseif (a2 == keyboard.keys.right or a1 == 100) and mdx == 0 then mdx, mdy = 1, 0
+elseif a2 == keyboard.keys.r or a1 == 114 then
+inReport = true
+drawReportWindow(reportBuffer, reportSent and "Жалоба уже отправлена" or nil)
+elseif a2 == keyboard.keys.q then
+modem.send(masterAddr, PORT, "LEAVE_SESSION")
+exitGame(string.format("Match over! You: %d | Enemy: %d", mScore, enemyScore))
+end
+end
+elseif id == "modem_message" and a2 == PORT and a1 == masterAddr then
+local latestCmd, lp1, lp2, lp3, lp4, lp5 = cmd, p1, p2, p3, p4, p5
+if latestCmd == "server_m" or latestCmd == "FORCE_STOP" or latestCmd == "PEER_LEFT" or
+latestCmd == "EXPLOIT_BANNED" or latestCmd == "MATCH_CANCELLED_ENEMY_EXPLOIT" or latestCmd == "YOU_BANNED" then
+onPacket(latestCmd, lp1, lp2, lp3, lp4, lp5, computer.uptime())
+end
+while true do
+local mEv, _, mS, mP, _, mC, mp1, mp2, mp3, mp4, mp5 = event.pull(0, "modem_message")
+if not mEv then break end
+if mP == PORT and mS == masterAddr then
+if mC == "server_m" or mC == "FORCE_STOP" or mC == "PEER_LEFT" or
+mC == "EXPLOIT_BANNED" or mC == "MATCH_CANCELLED_ENEMY_EXPLOIT" or mC == "YOU_BANNED" then
+onPacket(mC, mp1, mp2, mp3, mp4, mp5, computer.uptime())
+elseif mC == "PEER_STATE" then
+latestCmd, lp1, lp2, lp3, lp4, lp5 = mC, mp1, mp2, mp3, mp4, mp5
+end
+end
+end
+onPacket(latestCmd, lp1, lp2, lp3, lp4, lp5, computer.uptime())
+end
+now = computer.uptime()
+local silence = now - lastPkt
+if silence > 1.2 then
+ping = math.floor(silence * 1000)
+drawHUD(ping)
+end
+if silence >= 16.0 then
+exitGame("No Server Signal")
+end
+if (now - lastPeer >= 5.5) and (silence < 2.5) then
+modem.send(masterAddr, PORT, "LEAVE_SESSION")
+exitGame(string.format("Opponent disconnected! You: %d | Enemy: %d", mScore, enemyScore))
+end
+if (now - lastMove >= mSpeed) and (silence < 1.0) then
+lastMove = now
+if not inReport then
+local head = {x = mySnake[1].x + mdx, y = mySnake[1].y + mdy}
+local crash = (head.x <= 1 or head.x >= width or head.y <= 1 or head.y >= height)
+for _, p in ipairs(mySnake) do
+if head.x == p.x and head.y == p.y then crash = true; break end
+end
+for _, p in ipairs(peerSnake) do
+if head.x == p.x and head.y == p.y then crash = true; break end
+end
+if crash then
+respawn()
 else
 table.insert(mySnake, 1, head)
 if (head.x == mFood.x or head.x == mFood.x + 1) and head.y == mFood.y and (isHost or not waitingNewFood) then
@@ -320,6 +418,7 @@ else
 local tail = table.remove(mySnake)
 gpu.setBackground(0x2E7D32)
 gpu.set(tail.x, tail.y, " ")
+end
 end
 end
 local ser = {}
@@ -357,22 +456,25 @@ modem.open(PORT)
 gpu.setBackground(0x000000); gpu.setForeground(0xFFFFFF); term.clear()
 gpu.set(12, 10, "Connecting to Online Master...")
 modem.broadcast(PORT, "PING_MASTER")
-local masterAddr, status, deadline = nil, nil, computer.uptime() + 5.0
+local masterAddr, status, banDays, deadline = nil, nil, nil, computer.uptime() + 5.0
 while computer.uptime() < deadline do
-local ev, _, sender, port, _, cmd = event.pull(0.5, "modem_message")
-if ev and port == PORT and (cmd == "server_is_alive" or cmd == "server_m") then
-masterAddr, status = sender, cmd; break
+local ev, _, sender, port, _, cmd, p1 = event.pull(0.5, "modem_message")
+if ev and port == PORT and (cmd == "server_is_alive" or cmd == "server_m" or cmd == "YOU_BANNED") then
+masterAddr, status, banDays = sender, cmd, p1; break
 end
 end
 if not masterAddr then
 gpu.setForeground(0xFF5252); term.clear(); gpu.set(13, 10, "Server answering timedout"); os.sleep(2); return false
 end
+if status == "YOU_BANNED" then
+exitGame("You Banned! (" .. formatBanText(banDays) .. ")", 0xFF5252)
+end
 if status == "server_m" then
 gpu.setForeground(0xFFEB3B); term.clear(); gpu.set(15, 10, "server in maintenance"); os.sleep(2); return false
 end
 local serverList, lastSeen = {}, computer.uptime()
-local function abort(msg, col, xPos)
-gpu.setBackground(0x000000); gpu.setForeground(col); term.clear(); gpu.set(xPos or 13, 10, msg); os.sleep(2.5); return false
+local function abort(msg, col)
+gpu.setBackground(0x000000); gpu.setForeground(col); term.clear(); gpu.set(13, 10, msg); os.sleep(2.5); return false
 end
 local function drawLobby()
 gpu.setBackground(0x000000); gpu.fill(1, 1, width, height, " ")
@@ -406,7 +508,8 @@ if now - lastSeen > 7.0 then return abort("Server answering timedout", 0xFF5252)
 if now - lastRef >= 2.5 then lastRef = now; modem.send(masterAddr, PORT, "GET_SERVERS") end
 if ev == "modem_message" and a2 == PORT and a1 == masterAddr then
 lastSeen = now
-if cmd == "server_m" then return abort("server in maintenance", 0xFFEB3B)
+if cmd == "YOU_BANNED" then exitGame("You Banned! (" .. formatBanText(data) .. ")", 0xFF5252)
+elseif cmd == "server_m" then return abort("server in maintenance", 0xFFEB3B)
 elseif cmd == "SERVER_LIST" then
 serverList = {}
 if data and data ~= "" then
@@ -423,10 +526,11 @@ elseif a2 == keyboard.keys.c or a1 == 99 then
 modem.send(masterAddr, PORT, "CREATE_SERVER")
 local created, serverFull, roomStatus, qPos, ack = false, false, "Waiting...", 1, computer.uptime() + 4.5
 while computer.uptime() < ack do
-local cE, _, cS, cP, _, cC, _, cSt, cPos = event.pull(0.5, "modem_message")
+local cE, _, cS, cP, _, cC, cp1, cSt, cPos = event.pull(0.5, "modem_message")
 if cE and cP == PORT and cS == masterAddr then
 lastSeen = computer.uptime()
-if cC == "SERVER_CREATED" then created, roomStatus, qPos = true, cSt or "Waiting...", tonumber(cPos) or 1; break
+if cC == "YOU_BANNED" then exitGame("You Banned! (" .. formatBanText(cp1) .. ")", 0xFF5252)
+elseif cC == "SERVER_CREATED" then created, roomStatus, qPos = true, cSt or "Waiting...", tonumber(cPos) or 1; break
 elseif cC == "SERVER_FULL" then serverFull = true; break
 elseif cC == "server_m" then return abort("server in maintenance", 0xFFEB3B) end
 end
@@ -478,12 +582,13 @@ if wE == "key_down" and (wA2 == keyboard.keys.q or wA1 == 113) then
 modem.send(masterAddr, PORT, "LEAVE_SESSION"); break
 elseif wE == "modem_message" and wA2 == PORT and wA1 == masterAddr then
 lastSeen = wNow
-if wC == "server_m" then return abort("server in maintenance", 0xFFEB3B)
+if wC == "YOU_BANNED" then exitGame("You Banned! (" .. formatBanText(wP1) .. ")", 0xFF5252)
+elseif wC == "server_m" then return abort("server in maintenance", 0xFFEB3B)
 elseif wC == "FORCE_STOP" then exitGame("The game is over by console")
 elseif wC == "ROOM_STATUS" then
 roomStatus, qPos, hasGuest = wP1, tonumber(wP2) or 1, (wP3 == true)
 drawHostScreen(roomStatus, qPos, hasGuest)
-elseif wC == "START_MATCH" then runOnlineGame(modem, masterAddr, PORT, true); return true end
+elseif wC == "START_MATCH" then runOnlineGame(modem, masterAddr, wP1, PORT, true); return true end
 end
 end
 drawLobby(); modem.send(masterAddr, PORT, "GET_SERVERS")
@@ -492,19 +597,20 @@ elseif a1 and a1 >= 49 and a1 <= 57 then
 local srv = serverList[a1 - 48]
 if srv then
 modem.send(masterAddr, PORT, "JOIN_SERVER", srv.id)
-local jd, matched, inQueue, qPos = computer.uptime() + 4.5, false, false, 1
+local jd, matched, enemyId, inQueue, qPos = computer.uptime() + 4.5, false, nil, false, 1
 while computer.uptime() < jd do
 local jE, _, jS, jP, _, jC, jp1 = event.pull(0.5, "modem_message")
 if jE and jP == PORT and jS == masterAddr then
 lastSeen = computer.uptime()
-if jC == "START_MATCH" then matched = true; break
+if jC == "YOU_BANNED" then exitGame("You Banned! (" .. formatBanText(jp1) .. ")", 0xFF5252)
+elseif jC == "START_MATCH" then matched, enemyId = true, jp1; break
 elseif jC == "JOINED_QUEUE" then inQueue, qPos = true, tonumber(jp1) or 1; break
 elseif jC == "server_m" then return abort("server in maintenance", 0xFFEB3B)
 elseif jC == "JOIN_FAILED" then break end
 end
 end
 if matched then
-runOnlineGame(modem, masterAddr, PORT, false); return true
+runOnlineGame(modem, masterAddr, enemyId, PORT, false); return true
 elseif inQueue then
 local function drawGuestQueueScreen(pos)
 gpu.setBackground(0x000000); term.clear()
@@ -529,7 +635,8 @@ if qE == "key_down" and (qA2 == keyboard.keys.q or qA1 == 113) then
 modem.send(masterAddr, PORT, "LEAVE_SESSION"); break
 elseif qE == "modem_message" and qA2 == PORT and qA1 == masterAddr then
 lastSeen = qNow
-if qC == "server_m" then return abort("server in maintenance", 0xFFEB3B)
+if qC == "YOU_BANNED" then exitGame("You Banned! (" .. formatBanText(qp1) .. ")", 0xFF5252)
+elseif qC == "server_m" then return abort("server in maintenance", 0xFFEB3B)
 elseif qC == "FORCE_STOP" then exitGame("The game is over by console")
 elseif qC == "PEER_LEFT" then
 abort("Host closed the lobby", 0xFF5252); break
@@ -537,7 +644,7 @@ elseif qC == "ROOM_STATUS" then
 qPos = tonumber(qp2) or 1
 drawGuestQueueScreen(qPos)
 elseif qC == "START_MATCH" then
-runOnlineGame(modem, masterAddr, PORT, false); return true
+runOnlineGame(modem, masterAddr, qp1, PORT, false); return true
 end
 end
 end
