@@ -44,7 +44,7 @@ gpu.setResolution(width, height)
 -- ВЕРСИЯ И ССЫЛКА НА GITHUB
 -- ==========================================
 local VERSION = "2.4"
-local GITHUB_URL = "https://githubusercontent.com"
+local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
 local isUpdateExist = false
 local netStatus = nil
 
