@@ -1,4 +1,3 @@
--- game for opencomputers!!!!!
 local component = require("component")
 local computer = require("computer")
 local term = require("term")
@@ -43,7 +42,7 @@ gpu.setResolution(width, height)
 -- ==========================================
 -- ВЕРСИЯ И ССЫЛКА НА GITHUB
 -- ==========================================
-local VERSION = "2.9"
+local VERSION = "3.0"
 local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
 local isUpdateExist = false
 local netStatus = nil
@@ -159,14 +158,14 @@ local function exitGame(msg, color)
 end
 
 -- ==========================================
--- ONLINE MASTER (ОПТИМИЗИРОВАННЫЙ ТРАФИК)
+-- ONLINE MASTER (3 ИГРЫ + 2 ОЧЕРЕДЬ)
 -- ==========================================
 local function runOnlineGame(modem, masterAddr, PORT, isHost)
   drawArena(0x1B5E20)
   local mySnake, peerSnake = {}, {}
   local mdx, mdy = isHost and 1 or -1, 0
   local mScore, enemyScore = 0, 0
-  local mFood, mSpeed, waitingNewFood, guestEats, lastGuestEats = {x = 25, y = 10}, 0.18, false, 0, 0
+  local mFood, mSpeed, waitingNewFood, guestEats, lastGuestEats = {x = 25, y = 10}, 0.24, false, 0, 0
   local myColor = isHost and 0x000000 or 0x00E5FF
   local peerColor = isHost and 0x00E5FF or 0x000000
 
@@ -280,19 +279,19 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
 
     now = computer.uptime()
     local silence = now - lastPkt
-    if silence > 1.0 then
+    if silence > 1.2 then
       ping = math.floor(silence * 1000)
       drawHUD(ping)
     end
-    if silence >= 15.0 then
+    if silence >= 16.0 then
       exitGame("No Server Signal")
     end
-    if (now - lastPeer >= 4.5) and (silence < 2.0) then
+    if (now - lastPeer >= 5.5) and (silence < 2.5) then
       modem.send(masterAddr, PORT, "LEAVE_SESSION")
       exitGame(string.format("Opponent disconnected! You: %d | Enemy: %d", mScore, enemyScore))
     end
 
-    if (now - lastMove >= mSpeed) and (silence < 0.8) then
+    if (now - lastMove >= mSpeed) and (silence < 1.0) then
       lastMove = now
       local head = {x = mySnake[1].x + mdx, y = mySnake[1].y + mdy}
       local crash = (head.x <= 1 or head.x >= width or head.y <= 1 or head.y >= height)
@@ -305,9 +304,9 @@ local function runOnlineGame(modem, masterAddr, PORT, isHost)
 
       if crash then
         respawn()
-      else
-        table.insert(mySnake, 1, head)
-        if (head.x == mFood.x or head.x == mFood.x + 1) and head.y == mFood.y and (isHost or not waitingNewFood) then
+else
+table.insert(mySnake, 1, head)
+if (head.x == mFood.x or head.x == mFood.x + 1) and head.y == mFood.y and (isHost or not waitingNewFood) then
 mScore = mScore + 1
 if isHost then
 gpu.setBackground(0x2E7D32)
@@ -329,7 +328,7 @@ table.insert(ser, p.x .. "," .. p.y)
 end
 local snakeStr = table.concat(ser, ";")
 local payloadKey = snakeStr .. "|" .. mFood.x .. "|" .. mFood.y .. "|" .. mScore .. "|" .. guestEats
-if payloadKey ~= lastSentPayload or (now - lastSentTime >= 1.2) then
+if payloadKey ~= lastSentPayload or (now - lastSentTime >= 1.5) then
 lastSentPayload = payloadKey
 lastSentTime = now
 if not waitAck then
@@ -358,7 +357,7 @@ modem.open(PORT)
 gpu.setBackground(0x000000); gpu.setForeground(0xFFFFFF); term.clear()
 gpu.set(12, 10, "Connecting to Online Master...")
 modem.broadcast(PORT, "PING_MASTER")
-local masterAddr, status, deadline = nil, nil, computer.uptime() + 4.0
+local masterAddr, status, deadline = nil, nil, computer.uptime() + 5.0
 while computer.uptime() < deadline do
 local ev, _, sender, port, _, cmd = event.pull(0.5, "modem_message")
 if ev and port == PORT and (cmd == "server_is_alive" or cmd == "server_m") then
@@ -372,8 +371,8 @@ if status == "server_m" then
 gpu.setForeground(0xFFEB3B); term.clear(); gpu.set(15, 10, "server in maintenance"); os.sleep(2); return false
 end
 local serverList, lastSeen = {}, computer.uptime()
-local function abort(msg, col)
-gpu.setBackground(0x000000); gpu.setForeground(col); term.clear(); gpu.set(13, 10, msg); os.sleep(2); return false
+local function abort(msg, col, xPos)
+gpu.setBackground(0x000000); gpu.setForeground(col); term.clear(); gpu.set(xPos or 13, 10, msg); os.sleep(2.5); return false
 end
 local function drawLobby()
 gpu.setBackground(0x000000); gpu.fill(1, 1, width, height, " ")
@@ -403,8 +402,8 @@ local lastRef = computer.uptime()
 while true do
 local ev, _, a1, a2, _, cmd, data = event.pull(0.25)
 local now = computer.uptime()
-if now - lastSeen > 4.5 then return abort("Server answering timedout", 0xFF5252) end
-if now - lastRef >= 1.5 then lastRef = now; modem.send(masterAddr, PORT, "GET_SERVERS") end
+if now - lastSeen > 7.0 then return abort("Server answering timedout", 0xFF5252) end
+if now - lastRef >= 2.5 then lastRef = now; modem.send(masterAddr, PORT, "GET_SERVERS") end
 if ev == "modem_message" and a2 == PORT and a1 == masterAddr then
 lastSeen = now
 if cmd == "server_m" then return abort("server in maintenance", 0xFFEB3B)
@@ -422,16 +421,25 @@ elseif ev == "key_down" then
 if a2 == keyboard.keys.q or a1 == 113 then return false
 elseif a2 == keyboard.keys.c or a1 == 99 then
 modem.send(masterAddr, PORT, "CREATE_SERVER")
-local created, roomStatus, qPos, ack = false, "Waiting...", 1, computer.uptime() + 3.0
+local created, serverFull, roomStatus, qPos, ack = false, false, "Waiting...", 1, computer.uptime() + 4.5
 while computer.uptime() < ack do
 local cE, _, cS, cP, _, cC, _, cSt, cPos = event.pull(0.5, "modem_message")
 if cE and cP == PORT and cS == masterAddr then
 lastSeen = computer.uptime()
 if cC == "SERVER_CREATED" then created, roomStatus, qPos = true, cSt or "Waiting...", tonumber(cPos) or 1; break
+elseif cC == "SERVER_FULL" then serverFull = true; break
 elseif cC == "server_m" then return abort("server in maintenance", 0xFFEB3B) end
 end
 end
-if not created then return abort("Server answering timedout", 0xFF5252) end
+if serverFull then
+gpu.setBackground(0x000000); gpu.setForeground(0xFF5252); term.clear()
+gpu.set(13, 9, "Достигнут лимит лобби")
+gpu.set(12, 11, "повторите попытку позже")
+os.sleep(2.5)
+drawLobby(); modem.send(masterAddr, PORT, "GET_SERVERS")
+elseif not created then
+return abort("Server answering timedout", 0xFF5252)
+else
 local function drawHostScreen(st, pos, hasGuest)
 gpu.setBackground(0x000000); term.clear()
 gpu.setForeground(0x00E676)
@@ -461,8 +469,8 @@ local lastHb = computer.uptime()
 while true do
 local wE, _, wA1, wA2, _, wC, wP1, wP2, wP3 = event.pull(0.25)
 local wNow = computer.uptime()
-if wNow - lastSeen > 4.5 then return abort("Server answering timedout", 0xFF5252) end
-if wNow - lastHb >= 1.5 then
+if wNow - lastSeen > 7.0 then return abort("Server answering timedout", 0xFF5252) end
+if wNow - lastHb >= 2.5 then
 lastHb = wNow
 modem.send(masterAddr, PORT, "WAIT_HEARTBEAT")
 end
@@ -479,11 +487,12 @@ elseif wC == "START_MATCH" then runOnlineGame(modem, masterAddr, PORT, true); re
 end
 end
 drawLobby(); modem.send(masterAddr, PORT, "GET_SERVERS")
+end
 elseif a1 and a1 >= 49 and a1 <= 57 then
 local srv = serverList[a1 - 48]
 if srv then
 modem.send(masterAddr, PORT, "JOIN_SERVER", srv.id)
-local jd, matched, inQueue, qPos = computer.uptime() + 3.5, false, false, 1
+local jd, matched, inQueue, qPos = computer.uptime() + 4.5, false, false, 1
 while computer.uptime() < jd do
 local jE, _, jS, jP, _, jC, jp1 = event.pull(0.5, "modem_message")
 if jE and jP == PORT and jS == masterAddr then
@@ -511,8 +520,8 @@ local lastHb = computer.uptime()
 while true do
 local qE, _, qA1, qA2, _, qC, qp1, qp2 = event.pull(0.25)
 local qNow = computer.uptime()
-if qNow - lastSeen > 4.5 then return abort("Server answering timedout", 0xFF5252) end
-if qNow - lastHb >= 1.5 then
+if qNow - lastSeen > 7.0 then return abort("Server answering timedout", 0xFF5252) end
+if qNow - lastHb >= 2.5 then
 lastHb = qNow
 modem.send(masterAddr, PORT, "WAIT_HEARTBEAT")
 end
