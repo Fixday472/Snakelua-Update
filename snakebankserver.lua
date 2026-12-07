@@ -23,7 +23,7 @@ local BANK_PORT = 2030
 local DB_FILE = "/home/bank_accounts.db"
 local GAME_DAY_SEC = 86400
 local CARD_LIFETIME_DAYS = 30
-local DIAMOND_RATE_USD = 10 -- 1 алмаз = 10$
+local DIAMOND_RATE_USD = 10
 
 modem.open(BANK_PORT)
 
@@ -31,7 +31,7 @@ local origW, origH = gpu.getResolution()
 local w, h = 64, 24
 gpu.setResolution(w, h)
 
-local accounts = {} -- [cardNum] = { expDay = N, cvc = "123", balance = 0 }
+local accounts = {}
 local statusBanner = "ATM Ready (1 Diamond = 10$). [N] New Card | [D] Deposit"
 
 local function getCurrentGameDay()
@@ -178,7 +178,7 @@ end
 drawBankUI()
 
 while true do
-  local ev, a1, a2, a3, a4, a5, a6, a7, a8, a9 = event.pull(0.25)
+  local ev, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10 = event.pull(0.25)
   if ev == "key_down" then
     local code = a3
     if code == keyboard.keys.q then
@@ -210,7 +210,7 @@ while true do
     end
 
   elseif ev == "modem_message" then
-    local sender, port, cmd, arg1, arg2, arg3, arg4, arg5 = a2, a3, a5, a6, a7, a8, a9
+    local sender, port, cmd, arg1, arg2, arg3, arg4, arg5 = a2, a3, a5, a6, a7, a8, a9, a10
     if port == BANK_PORT then
       local curDay = getCurrentGameDay()
       if cmd == "BANK_PING" then
