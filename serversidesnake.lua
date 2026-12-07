@@ -55,7 +55,7 @@ local maintenanceMode = false
 local uiDirty = true
 
 -- ==========================================
--- БАЗА ДОНАТОВ ПО NET (SSID)
+-- ВЕЧНАЯ БАЗА ДОНАТОВ ПО SSID (NET)
 -- ==========================================
 local function loadDonates()
   playerDonates = {}
@@ -93,6 +93,13 @@ local function grantDonateToNet(ssid, itemCode)
   if not ssid or ssid == "" or not itemCode or itemCode == "" then return end
   if not playerDonates[ssid] then playerDonates[ssid] = {} end
   playerDonates[ssid][itemCode] = true
+  saveDonates()
+  uiDirty = true
+end
+
+local function revokeDonateFromNet(ssid, itemCode)
+  if not ssid or not playerDonates[ssid] then return end
+  playerDonates[ssid][itemCode] = nil
   saveDonates()
   uiDirty = true
 end
@@ -334,14 +341,13 @@ local function promoteQueue()
       chosen.acGuest = {lastMoveTime = 0, strikes = 0, lastHead = nil, lastScore = 0}
       modem.send(chosen.hostAddr, PORT, "START_MATCH", chosen.guestAddr)
       modem.send(chosen.guestAddr, PORT, "START_MATCH", chosen.hostAddr)
-      uiDirty = true
-    else
-      break
-    end
-  end
-
-  local activeOrWaiting = 0
-  for _, s in ipairs(sessions) do
+uiDirty = true
+else
+break
+end
+end
+local activeOrWaiting = 0
+for _, s in ipairs(sessions) do
 if s.status == "Playing" or s.status == "Waiting..." then
 activeOrWaiting = activeOrWaiting + 1
 end
@@ -944,6 +950,7 @@ end
 elseif code == keyboard.keys.q then
 while #sessions > 0 do endSession(1, "FORCE_STOP") end
 for _, m in ipairs(moderators) do modem.send(m.addr, MOD_PORT, "MASTER_SHUTDOWN") end
+modem.broadcast(PORT, "MASTER_SHUTDOWN")
 gpu.setBackground(0x000000); gpu.setForeground(0xFFFFFF); gpu.setResolution(origW, origH); term.clear(); os.exit()
 end
 elseif ev == "modem_message" then
@@ -990,14 +997,24 @@ end
 return
 end
 if port ~= PORT then return end
--- Приём подтверждённого доната от кассеты донатов и выдача приза NET-у
-if cmd == "DONATE_SUCCESS" then
+if cmd == "DONATE_HELLO" then
+modem.send(sender, PORT, maintenanceMode and "server_m" or "MASTER_ONLINE")
+return
+elseif cmd == "DONATE_SUCCESS" then
 local reqId = tostring(arg1 or "")
 local buyerAddr = tostring(arg2 or "")
 local itemCode = tostring(arg3 or "")
 grantDonateToNet(buyerAddr, itemCode)
 modem.send(sender, PORT, "DONATE_ACK", reqId)
 modem.send(buyerAddr, PORT, "APPLY_DONATE", itemCode, getDonateStringForNet(buyerAddr))
+return
+elseif cmd == "DONATE_REVOKE" then
+local reqId = tostring(arg1 or "")
+local targetAddr = tostring(arg2 or "")
+local itemCode = tostring(arg3 or "")
+revokeDonateFromNet(targetAddr, itemCode)
+modem.send(sender, PORT, "DONATE_ACK", reqId)
+modem.send(targetAddr, PORT, "REVOKE_DONATE", itemCode, getDonateStringForNet(targetAddr))
 return
 end
 local clientHwid = nil
@@ -1173,6 +1190,7 @@ end
 end
 end
 drawMainList()
+modem.broadcast(PORT, "MASTER_ONLINE")
 local lastPulseTime = computer.uptime()
 local lastUiCheckTime = computer.uptime()
 while true do
