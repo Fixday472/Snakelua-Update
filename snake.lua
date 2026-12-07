@@ -45,8 +45,8 @@ gpu.setResolution(width, height)
 -- ==========================================
 -- ВЕРСИЯ И ССЫЛКА НА GITHUB
 -- ==========================================
-local VERSION = "3.9"
-local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
+local VERSION = "4.0"
+local GITHUB_URL = "https://githubusercontent.com"
 local isUpdateExist = false
 local netStatus = nil
 
@@ -267,7 +267,7 @@ local function formatBanText(val)
 end
 
 -- ==========================================
--- МАГАЗИН ДОНАТОВ (ВЕРТИКАЛЬНЫЕ КАРТОЧКИ + ПРОВЕРКА БАНКА)
+-- ОПЛАТА БАНКОВСКОЙ КАРТОЙ (ДОНАТ И ЛИЦЕНЗИЯ)
 -- ==========================================
 local function promptCardPayment(modem, donateAddr, DONATE_PORT, MASTER_PORT, BANK_PORT, itemObj)
   gpu.setBackground(0x121212); gpu.fill(1, 1, width, height, " ")
@@ -339,20 +339,24 @@ end
 if ev == "modem_message" then
 if a2 == DONATE_PORT and a1 == donateAddr then
 if cmd == "DONATE_GRANTED" then
-applyDonateCode(p1 or itemObj.code)
+if (p1 or itemObj.code) ~= "LICENSE" then applyDonateCode(p1 or itemObj.code) end
 return true, "Успешно куплено: " .. itemObj.title .. "!"
 elseif cmd == "DONATE_PENDING_WARN" then
-applyDonateCode(p2 or itemObj.code)
+if (p2 or itemObj.code) ~= "LICENSE" then applyDonateCode(p2 or itemObj.code) end
 return true, "Оплачено! Сервер занят (Pending)"
 elseif cmd == "DONATE_FAIL" then
 step = 1
 statusMsg = tostring(p1 or "Оплата отклонена банком!")
 render()
 end
-elseif a2 == MASTER_PORT and cmd == "APPLY_DONATE" then
+elseif a2 == MASTER_PORT then
+if cmd == "APPLY_DONATE" then
 applyDonateCode(p1 or itemObj.code)
 syncDonatesFromServerList(p2)
 return true, "Успешно куплено: " .. itemObj.title .. "!"
+elseif cmd == "LICENSE_UPDATED" and itemObj.code == "LICENSE" then
+return true, "Лицензия активирована на 60 дней!"
+end
 end
 elseif ev == "key_down" and step ~= 4 then
 if a2 == keyboard.keys.escape then
@@ -392,6 +396,9 @@ end
 end
 end
 end
+-- ==========================================
+-- МАГАЗИН ДОНАТОВ
+-- ==========================================
 local function openDonateShop()
 if not component.isAvailable("modem") then
 gpu.setBackground(0x000000); gpu.setForeground(0xFF5252); term.clear()
@@ -707,9 +714,9 @@ end
 end
 end
 -- ==========================================
--- ONLINE MASTER (HWID + ANTICHEAT + REPORT [R] + PEER SKINS)
+-- ONLINE MASTER (HWID + ANTICHEAT + REPORT [R] + PEER SKINS + NICKS)
 -- ==========================================
-local function runOnlineGame(modem, masterAddr, enemyAddr, PORT, isHost)
+local function runOnlineGame(modem, masterAddr, enemyAddr, PORT, isHost, enemyNick)
 drawArena(0x1B5E20)
 local mySnake, peerSnake = {}, {}
 local mdx, mdy = isHost and 1 or -1, 0
@@ -720,6 +727,7 @@ local peerColor = isHost and 0x00E5FF or 0x000000
 local peerSkin = "DEFAULT"
 local inReport = false
 local reportSent = false
+local enemyLabel = (enemyNick and enemyNick ~= "") and enemyNick:sub(1, 12) or "Enemy"
 local function drawAll()
 if inReport then return end
 gpu.setBackground(0x2E7D32)
@@ -732,7 +740,7 @@ local function drawHUD(ping)
 if inReport then return end
 gpu.setBackground(0x1B5E20)
 gpu.setForeground(0xFFFFFF)
-local txt = string.format(" [%s] You:%d | Enemy:%d | [R]Rep | %dms ", isHost and "HOST" or "GUEST", mScore, enemyScore, ping)
+local txt = string.format(" [%s] You:%d | %s:%d | [R]Rep | %dms ", isHost and "HOST" or "GUEST", mScore, enemyLabel, enemyScore, ping)
 gpu.set(2, 1, txt)
 if width > 2 + #txt then gpu.fill(2 + #txt, 1, width - (2 + #txt), 1, "═") end
 gpu.set(width, 1, "║")
@@ -750,7 +758,7 @@ gpu.set(6, 5, "Выберите цель (подсвечен соперник):"
 gpu.setBackground(0x263238)
 gpu.fill(6, 7, width - 10, 1, " ")
 gpu.setForeground(0x00E676)
-gpu.set(7, 7, "> Enemy SSID: " .. tostring(enemyAddr or "Unknown"):sub(1, 24) .. "..")
+gpu.set(7, 7, "> " .. enemyLabel .. " (" .. tostring(enemyAddr or "Unknown"):sub(1, 16) .. "..)")
 gpu.setBackground(0x121212)
 gpu.setForeground(0xFFFFFF)
 gpu.set(6, 10, "Причина жалобы ([Enter] Отправить):")
@@ -807,7 +815,7 @@ showBanAndAppealScreen(modem, masterAddr, PORT, p1, false)
 elseif cmd == "FORCE_STOP" then
 exitGame("The game is over by console")
 elseif cmd == "PEER_LEFT" then
-exitGame(string.format("Opponent disconnected! You: %d | Enemy: %d", mScore, enemyScore))
+exitGame(string.format("Opponent disconnected! You: %d | %s: %d", mScore, enemyLabel, enemyScore))
 elseif cmd == "APPLY_DONATE" then
 applyDonateCode(p1)
 syncDonatesFromServerList(p2)
@@ -893,7 +901,7 @@ inReport = true
 drawReportWindow(reportBuffer, reportSent and "Жалоба уже отправлена" or nil)
 elseif a2 == keyboard.keys.q then
 modem.send(masterAddr, PORT, "LEAVE_SESSION")
-exitGame(string.format("Match over! You: %d | Enemy: %d", mScore, enemyScore))
+exitGame(string.format("Match over! You: %d | %s: %d", mScore, enemyLabel, enemyScore))
 end
 end
 elseif id == "modem_message" and a2 == PORT and a1 == masterAddr then
@@ -931,7 +939,7 @@ exitGame("No Server Signal")
 end
 if (now - lastPeer >= 5.5) and (2.5 > silence) then
 modem.send(masterAddr, PORT, "LEAVE_SESSION")
-exitGame(string.format("Opponent disconnected! You: %d | Enemy: %d", mScore, enemyScore))
+exitGame(string.format("Opponent disconnected! You: %d | %s: %d", mScore, enemyLabel, enemyScore))
 end
 if (now - lastMove >= mSpeed) and (1.0 > silence) then
 lastMove = now
@@ -985,6 +993,159 @@ drawHUD(ping)
 end
 end
 end
+-- ==========================================
+-- LICENSED ACCOUNT & LOBBY SETTINGS
+-- ==========================================
+local function promptSetLicenseNick(modem, masterAddr, PORT)
+local nickBuf = ""
+local statusMsg = "Введите уникальный ник (3-16 символов: A-Z, 0-9, _)"
+local waiting = false
+local function render()
+gpu.setBackground(0x121212); gpu.fill(1, 1, width, height, " ")
+gpu.setBackground(0x00695C); gpu.fill(1, 1, width, 2, " "); gpu.setForeground(0xFFFFFF)
+gpu.set(8, 1, "=== РЕГИСТРАЦИЯ НИКА ЛИЦЕНЗИИ ===")
+gpu.set(7, 2, "Лицензия активна на 60 игровых дней (2 мес.)!")
+gpu.setBackground(0x121212); gpu.setForeground(0x00E676)
+gpu.set(4, 5, "Придумайте игровой никнейм:")
+gpu.setBackground(0x000000); gpu.fill(4, 6, width - 6, 1, " ")
+gpu.setForeground(0xFFEB3B); gpu.set(5, 6, "> " .. nickBuf .. (waiting and "" or "_"))
+gpu.setBackground(0x121212); gpu.setForeground(0xFFFFFF)
+gpu.set(4, 9, "[ENTER] Подтвердить ник   [ESC] Позже")
+if statusMsg then
+gpu.setForeground(0x00E5FF)
+gpu.set(4, 12, statusMsg:sub(1, 44))
+end
+end
+render()
+while true do
+local ev, _, a1, a2, _, cmd, p1, p2 = event.pull(0.25)
+if ev == "modem_message" and a2 == PORT and a1 == masterAddr then
+if cmd == "NICK_SET_OK" then
+return tostring(p1), tonumber(p2) or 60
+elseif cmd == "NICK_ERROR" then
+waiting = false
+statusMsg = tostring(p1 or "Ошибка установки ника!")
+render()
+end
+elseif ev == "key_down" and not waiting then
+if a2 == keyboard.keys.escape then
+return nil, nil
+elseif a2 == keyboard.keys.back and #nickBuf > 0 then
+nickBuf = nickBuf:sub(1, -2); render()
+elseif a2 == keyboard.keys.enter or a1 == 13 then
+if #nickBuf >= 3 then
+waiting = true
+statusMsg = "Проверка уникальности ника..."
+render()
+modem.send(masterAddr, PORT, "SET_LICENSE_NICK", nickBuf, HWID)
+else
+statusMsg = "Минимум 3 символа!"; render()
+end
+elseif a1 and ((a1 >= 48 and 57 >= a1) or (a1 >= 65 and 90 >= a1) or (a1 >= 97 and 122 >= a1) or a1 == 95) and 16 > #nickBuf then
+nickBuf = nickBuf .. string.char(a1); render()
+end
+end
+end
+end
+local function openLicenseRegistry(modem, masterAddr, MASTER_PORT, curNick, curDays)
+local BANK_PORT = 2030
+local DONATE_PORT = 2035
+modem.open(BANK_PORT)
+modem.open(DONATE_PORT)
+gpu.setBackground(0x121212); gpu.fill(1, 1, width, height, " ")
+gpu.setForeground(0xFFEB3B); gpu.set(10, 10, "Connecting to Donate Server...")
+modem.broadcast(DONATE_PORT, "DONATE_PING")
+local donateAddr, licPrice, dl = nil, 40, computer.uptime() + 3.5
+while dl > computer.uptime() do
+local ev, _, sender, port, _, cmd, _, p2 = event.pull(0.4, "modem_message")
+if ev and port == DONATE_PORT and cmd == "server_is_alive" then
+donateAddr = sender
+if tonumber(p2) and tonumber(p2) > 0 then licPrice = tonumber(p2) end
+break
+end
+end
+if not donateAddr then
+gpu.setForeground(0xFF5252); gpu.fill(1, 1, width, height, " ")
+gpu.set(11, 10, "Donate Server is OFFLINE!")
+os.sleep(2); return curNick, curDays
+end
+while true do
+gpu.setBackground(0x121212); gpu.fill(1, 1, width, height, " ")
+gpu.setBackground(0x00695C); gpu.fill(1, 1, width, 2, " "); gpu.setForeground(0xFFFFFF)
+gpu.set(9, 1, "=== LICENSED ACCOUNT REGISTRY ===")
+gpu.set(11, 2, string.format("Price: %d$ / 2 Months (60 Days)", licPrice))
+gpu.setBackground(0x121212)
+if curDays and curDays > 0 then
+gpu.setForeground(0x00E676)
+gpu.set(4, 5, "Статус: АКТИВНА (Осталось " .. curDays .. " дн.)")
+gpu.setForeground(0xFFEB3B)
+gpu.set(4, 7, "Текущий ник: " .. (curNick ~= "" and curNick or "[Не задан]"))
+gpu.setForeground(0xFFFFFF)
+gpu.set(4, 10, "[N] Изменить / задать ник")
+gpu.set(4, 12, string.format("[B] Продлить лицензию (+60 дн. за %d$)", licPrice))
+else
+gpu.setForeground(0xFF5252)
+gpu.set(4, 5, "Статус: НЕТ ЛИЦЕНЗИИ")
+gpu.setForeground(0x9E9E9E)
+gpu.set(4, 7, "Даёт уникальный ник и доступ в [LIC] лобби")
+gpu.setForeground(0x00E676)
+gpu.set(4, 10, string.format("[B] Купить Licensed Account (%d$)", licPrice))
+end
+gpu.setForeground(0xFFFFFF)
+gpu.set(4, 15, "[Q] Назад в Online Master")
+local _, _, char, code = event.pull("key_down")
+if code == keyboard.keys.q or char == 113 then
+return curNick, curDays
+elseif (code == keyboard.keys.n or char == 110) and curDays and curDays > 0 then
+local newN, newD = promptSetLicenseNick(modem, masterAddr, MASTER_PORT)
+if newN then curNick, curDays = newN, newD end
+elseif code == keyboard.keys.b or char == 98 then
+local itemObj = { code = "LICENSE", title = "LICENSED ACCOUNT (2M)", price = licPrice }
+local ok = promptCardPayment(modem, donateAddr, DONATE_PORT, MASTER_PORT, BANK_PORT, itemObj)
+if ok then
+curDays = (curDays or 0) + 60
+local newN, newD = promptSetLicenseNick(modem, masterAddr, MASTER_PORT)
+if newN then curNick, curDays = newN, newD end
+end
+end
+end
+end
+local function promptLobbySettings()
+local onlyLicensed = false
+local function render()
+gpu.setBackground(0x121212); gpu.fill(1, 1, width, height, " ")
+gpu.setBackground(0x1A237E); gpu.fill(1, 1, width, 2, " "); gpu.setForeground(0xFFFFFF)
+gpu.set(12, 1, "=== CREATE LOBBY SETTINGS ===")
+gpu.set(11, 2, "Настройте параметры вашей комнаты")
+gpu.setBackground(0x121212); gpu.setForeground(0xFFFFFF)
+gpu.set(3, 6, "Players can join to lobby only with licensed")
+gpu.set(3, 7, "account:")
+gpu.setBackground(0x263238); gpu.fill(3, 9, width - 4, 1, " ")
+if onlyLicensed then
+gpu.setForeground(0x00E676)
+gpu.set(5, 9, "> [ENABLED]  (Только игроки с лицензией)")
+else
+gpu.setForeground(0xFFEB3B)
+gpu.set(5, 9, "> [DISABLED] (Могут зайти все игроки)")
+end
+gpu.setBackground(0x121212); gpu.setForeground(0x9E9E9E)
+gpu.set(3, 13, "[SPACE / LEFT / RIGHT] Переключить")
+gpu.setForeground(0x00E676)
+gpu.set(3, 15, "[ENTER] Создать лобби   [ESC] Отмена")
+end
+render()
+while true do
+local _, _, char, code = event.pull("key_down")
+if code == keyboard.keys.escape or code == keyboard.keys.q or char == 113 then
+return nil
+elseif code == keyboard.keys.space or char == 32 or code == keyboard.keys.left or code == keyboard.keys.right or code == keyboard.keys.a or code == keyboard.keys.d then
+onlyLicensed = not onlyLicensed
+render()
+elseif code == keyboard.keys.enter or char == 13 then
+return onlyLicensed
+end
+end
+end
 local function startOnlineMaster()
 if not component.isAvailable("modem") then
 gpu.setBackground(0x000000); gpu.setForeground(0xFF5252); term.clear()
@@ -1023,21 +1184,33 @@ if status == "server_is_alive" and p1Val ~= nil then
 syncDonatesFromServerList(p1Val)
 end
 local serverList, lastSeen = {}, computer.uptime()
+local myLicNick, myLicDays = "", 0
 local function abort(msg, col)
 gpu.setBackground(0x000000); gpu.setForeground(col); term.clear(); gpu.set(13, 10, msg); os.sleep(2.5); return false
 end
 local function drawLobby()
 gpu.setBackground(0x000000); gpu.fill(1, 1, width, height, " ")
 gpu.setBackground(0x1A237E); gpu.fill(1, 1, width, 2, " "); gpu.setForeground(0xFFFFFF)
-gpu.set(13, 1, "=== ONLINE MASTER SERVERS ==="); gpu.set(8, 2, "Press [1-9] to JOIN  |  [C] Create Server")
-gpu.setBackground(0x212121); gpu.fill(1, height, width, 1, " "); gpu.set(9, height, "[C] Create Server      [Q] Back")
+gpu.set(13, 1, "=== ONLINE MASTER SERVERS ===")
+if myLicDays > 0 then
+gpu.setForeground(0x00E676)
+local tag = string.format("License: %s (%dd left)", myLicNick ~= "" and myLicNick or "Active", myLicDays)
+gpu.set(math.max(2, math.floor((width - #tag) / 2)), 2, tag)
+else
+gpu.setForeground(0xFFEB3B)
+gpu.set(7, 2, "Press [L] to Registry Licensed Account (40$)")
+end
+gpu.setBackground(0x212121); gpu.fill(1, height - 1, width, 2, " "); gpu.setForeground(0xFFFFFF)
+gpu.set(3, height - 1, "[1-6] Join Lobby       [C] Create Server")
+gpu.set(3, height,     "[L] Licensed Account   [Q] Back")
 end
 local function drawBars()
 for i = 1, 6 do
 local y, srv = 2 + (i * 2), serverList[i]
 if srv then
 gpu.setBackground(0x263238); gpu.fill(3, y, width - 4, 1, " "); gpu.setForeground(0xFFFFFF)
-gpu.set(4, y, string.format("%d. SSID: %s", i, srv.host:sub(1, 20) .. ".."))
+local lockBadge = srv.onlyLic and "*" or " "
+gpu.set(4, y, string.format("%d.%s %s", i, lockBadge, srv.host:sub(1, 24)))
 if srv.status == "In Queue" then
 gpu.setBackground(0xF57F17); gpu.set(width - 10, y, " [QUEUE] ")
 else
@@ -1052,7 +1225,7 @@ drawLobby()
 modem.send(masterAddr, PORT, "GET_SERVERS", HWID)
 local lastRef = computer.uptime()
 while true do
-local ev, _, a1, a2, _, cmd, data, extraDonates = event.pull(0.25)
+local ev, _, a1, a2, _, cmd, data, extraDonates, licNick, licDays = event.pull(0.25)
 local now = computer.uptime()
 if now - lastSeen > 7.0 then return abort("Server answering timedout", 0xFF5252) end
 if now - lastRef >= 2.5 then lastRef = now; modem.send(masterAddr, PORT, "GET_SERVERS", HWID) end
@@ -1062,22 +1235,51 @@ if cmd == "HWID_BLOCKED" then exitHwidError()
 elseif cmd == "YOU_BANNED" then showBanAndAppealScreen(modem, masterAddr, PORT, data, false)
 elseif cmd == "APPLY_DONATE" then applyDonateCode(data); syncDonatesFromServerList(extraDonates)
 elseif cmd == "REVOKE_DONATE" then revokeDonateCode(data); syncDonatesFromServerList(extraDonates)
+elseif cmd == "LICENSE_UPDATED" then
+myLicNick = tostring(data or "")
+myLicDays = tonumber(extraDonates) or 60
+drawLobby(); drawBars()
 elseif cmd == "server_m" then return abort("server in maintenance", 0xFFEB3B)
 elseif cmd == "SERVER_LIST" then
 if extraDonates ~= nil then syncDonatesFromServerList(extraDonates) end
+local newNick = tostring(licNick or "")
+local newDays = tonumber(licDays) or 0
+if newNick ~= myLicNick or newDays ~= myLicDays then
+myLicNick, myLicDays = newNick, newDays
+drawLobby()
+end
 serverList = {}
 if data and data ~= "" then
 for item in data:gmatch("([^;]+)") do
-local id, host, st = item:match("^(%d+)|([^|]+)|?(.*)$")
-if id then table.insert(serverList, {id = tonumber(id), host = host, status = st ~= "" and st or "Waiting..."}) end
+local id, host, st, lTag = item:match("^(%d+)|([^|]+)|([^|])|?(.)$")
+if id then
+table.insert(serverList, {
+id = tonumber(id),
+host = host,
+status = st ~= "" and st or "Waiting...",
+onlyLic = (lTag == "1")
+})
+end
 end
 end
 drawBars()
 end
 elseif ev == "key_down" then
-if a2 == keyboard.keys.q or a1 == 113 then return false
+if a2 == keyboard.keys.q or a1 == 113 then
+return false
+elseif a2 == keyboard.keys.l or a1 == 108 then
+myLicNick, myLicDays = openLicenseRegistry(modem, masterAddr, PORT, myLicNick, myLicDays)
+lastSeen = computer.uptime()
+drawLobby()
+modem.send(masterAddr, PORT, "GET_SERVERS", HWID)
 elseif a2 == keyboard.keys.c or a1 == 99 then
-modem.send(masterAddr, PORT, "CREATE_SERVER", HWID)
+local onlyLicSetting = promptLobbySettings()
+lastSeen = computer.uptime()
+if onlyLicSetting == nil then
+drawLobby()
+modem.send(masterAddr, PORT, "GET_SERVERS", HWID)
+else
+modem.send(masterAddr, PORT, "CREATE_SERVER", HWID, onlyLicSetting)
 local created, serverFull, roomStatus, qPos, ack = false, false, "Waiting...", 1, computer.uptime() + 4.5
 while ack > computer.uptime() do
 local cE, _, cS, cP, _, cC, cp1, cSt, cPos = event.pull(0.5, "modem_message")
@@ -1102,7 +1304,7 @@ else
 local function drawHostScreen(st, pos, hasGuest)
 gpu.setBackground(0x000000); term.clear()
 gpu.setForeground(0x00E676)
-gpu.set(8, 5, "Lobby created!")
+gpu.set(8, 5, "Lobby created! " .. (onlyLicSetting and "[LICENSED ONLY]" or "[PUBLIC]"))
 gpu.setForeground(0xFFFFFF)
 gpu.set(8, 7, "Your SSID: " .. modem.address:sub(1, 24) .. "...")
 if st == "In Queue" or st == "Queued (2/2)" then
@@ -1144,30 +1346,38 @@ elseif wC == "FORCE_STOP" then exitGame("The game is over by console")
 elseif wC == "ROOM_STATUS" then
 roomStatus, qPos, hasGuest = wP1, tonumber(wP2) or 1, (wP3 == true)
 drawHostScreen(roomStatus, qPos, hasGuest)
-elseif wC == "START_MATCH" then runOnlineGame(modem, masterAddr, wP1, PORT, true); return true end
+elseif wC == "START_MATCH" then runOnlineGame(modem, masterAddr, wP1, PORT, true, wP2); return true end
 end
 end
 drawLobby(); modem.send(masterAddr, PORT, "GET_SERVERS", HWID)
 end
-elseif a1 and a1 >= 49 and 57 >= a1 then
+end
+elseif a1 and a1 >= 49 and 54 >= a1 then
 local srv = serverList[a1 - 48]
 if srv then
 modem.send(masterAddr, PORT, "JOIN_SERVER", srv.id, HWID)
-local jd, matched, enemyId, inQueue, qPos = computer.uptime() + 4.5, false, nil, false, 1
+local jd, matched, enemyId, enemyNick, inQueue, qPos, licDenied = computer.uptime() + 4.5, false, nil, "", false, 1, false
 while jd > computer.uptime() do
-local jE, _, jS, jP, _, jC, jp1 = event.pull(0.5, "modem_message")
+local jE, _, jS, jP, _, jC, jp1, jp2 = event.pull(0.5, "modem_message")
 if jE and jP == PORT and jS == masterAddr then
 lastSeen = computer.uptime()
 if jC == "HWID_BLOCKED" then exitHwidError()
 elseif jC == "YOU_BANNED" then showBanAndAppealScreen(modem, masterAddr, PORT, jp1, false)
-elseif jC == "START_MATCH" then matched, enemyId = true, jp1; break
+elseif jC == "START_MATCH" then matched, enemyId, enemyNick = true, jp1, tostring(jp2 or ""); break
 elseif jC == "JOINED_QUEUE" then inQueue, qPos = true, tonumber(jp1) or 1; break
+elseif jC == "JOIN_LICENSE_REQUIRED" then licDenied = true; break
 elseif jC == "server_m" then return abort("server in maintenance", 0xFFEB3B)
 elseif jC == "JOIN_FAILED" then break end
 end
 end
-if matched then
-runOnlineGame(modem, masterAddr, enemyId, PORT, false); return true
+if licDenied then
+gpu.setBackground(0x000000); gpu.setForeground(0xFF5252); term.clear()
+gpu.set(7, 9, "Access Denied! Licensed Account Only")
+gpu.set(8, 11, "Press [L] in lobby to buy License")
+os.sleep(2.5)
+drawLobby(); modem.send(masterAddr, PORT, "GET_SERVERS", HWID)
+elseif matched then
+runOnlineGame(modem, masterAddr, enemyId, PORT, false, enemyNick); return true
 elseif inQueue then
 local function drawGuestQueueScreen(pos)
 gpu.setBackground(0x000000); term.clear()
@@ -1202,7 +1412,7 @@ elseif qC == "ROOM_STATUS" then
 qPos = tonumber(qp2) or 1
 drawGuestQueueScreen(qPos)
 elseif qC == "START_MATCH" then
-runOnlineGame(modem, masterAddr, qp1, PORT, false); return true
+runOnlineGame(modem, masterAddr, qp1, PORT, false, tostring(qp2 or "")); return true
 end
 end
 end
