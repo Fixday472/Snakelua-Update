@@ -11,41 +11,118 @@ if not component.isAvailable("modem") then
 end
 
 local modem = component.modem
-if not modem.isWireless() or modem.setStrength(400) = info.unbanTime then
-    info.active = false
-    saveBanList()
-    return nil
-  end
-  return tostring(math.max(1, math.ceil((info.unbanTime - nowGame) / GAME_DAY_SEC)))
+if not modem.isWireless() or 400 > modem.setStrength(400) then
+  io.stderr:write("Tier 2 Wireless Card is required (400 blocks range)!\n")
+  return
 end
 
--- Возвращает: banStatus, banType ("NET" или "HWID")
+local gpu = component.gpu
+local PORT = 2026
+local MOD_PORT = 2027
+local MAX_PLAYING = 3
+local MAX_TOTAL_ROOMS = 5
+local MAX_MODS = 3
+local BAN_FILE = "/home/banlist.db"
+local GAME_DAY_SEC = 86400
+
+modem.open(PORT)
+modem.open(MOD_PORT)
+
+local origW, origH = gpu.getResolution()
+local w, h = 64, 24
+gpu.setResolution(w, h)
+
+local banList = {}
+local knownHwids = {}
+local reports = {}
+local moderators = {}
+local viewMode = "SESSIONS"
+local selectedIndex = 1
+local selectedReportIndex = 1
+local selectedBanIndex = 1
+local nextRoomId = 1
+local nextReportId = 1
+local maintenanceMode = false
+local uiDirty = true
+
+local function loadBanList()
+  banList = {}
+  if not fs.exists(BAN_FILE) then return end
+  local f = io.open(BAN_FILE, "r")
+  if not f then return end
+  for line in f:lines() do
+    local key, cnt, unban, act, mode, pair = line:match("^([^|]+)|(%d+)|([%-0-9]+)|(%d+)|([^|]*)|?(.*)$")
+    if key then
+      local bMode = (mode == "HWID") and "HWID" or "NET"
+      banList[key] = {
+        count = tonumber(cnt) or 1,
+        unbanTime = tonumber(unban) or 0,
+        active = (act == "1"),
+        mode = bMode,
+        pairKey = (pair ~= "" and pair) or nil
+      }
+      if not key:find("^HWID:") and pair and pair:find("^HWID:") then
+        knownHwids[key] = pair:gsub("^HWID:", "")
+      end
+    end
+  end
+  f:close()
+end
+
+local function saveBanList()
+  local f = io.open(BAN_FILE, "w")
+  if not f then return end
+  for key, info in pairs(banList) do
+    f:write(string.format("%s|%d|%d|%d|%s|%s\n", key, info.count, math.floor(info.unbanTime), info.active and 1 or 0, info.mode or "NET", info.pairKey or ""))
+  end
+  f:close()
+end
+
+local function linkIdentity(ssid, hwid)
+  if ssid and hwid and hwid ~= "" then
+    knownHwids[ssid] = tostring(hwid)
+  end
+end
+
+local function checkSingleKeyBan(key)
+  local info = banList[key]
+  if not info or not info.active then return nil, nil end
+  if info.unbanTime == -1 then return "UNLIMITED", info.mode or "NET" end
+  local nowGame = os.time()
+  if nowGame >= info.unbanTime then
+    info.active = false
+    saveBanList()
+    return nil, nil
+  end
+  return tostring(math.max(1, math.ceil((info.unbanTime - nowGame) / GAME_DAY_SEC))), info.mode or "NET"
+end
+
 local function getBanStatus(ssid, hwid)
   linkIdentity(ssid, hwid)
   local realHwid = hwid or knownHwids[ssid]
-  local stNet = checkSingleKeyBan(ssid)
-  local stHwid = realHwid and checkSingleKeyBan("HWID:" .. realHwid) or nil
+  local stNet, modeNet = checkSingleKeyBan(ssid)
+  local stHwid, modeHwid = nil, nil
+  if realHwid then
+    stHwid, modeHwid = checkSingleKeyBan("HWID:" .. realHwid)
+  end
 
   if stHwid and not stNet and ssid then
     local hInfo = banList["HWID:" .. realHwid]
-    banList[ssid] = {count = hInfo.count, unbanTime = hInfo.unbanTime, active = true, pairKey = "HWID:" .. realHwid}
+    banList[ssid] = {count = hInfo.count, unbanTime = hInfo.unbanTime, active = true, mode = "HWID", pairKey = "HWID:" .. realHwid}
     saveBanList()
     return stHwid, "HWID"
-  elseif stNet and not stHwid and realHwid then
-    local nInfo = banList[ssid]
-    banList["HWID:" .. realHwid] = {count = nInfo.count, unbanTime = nInfo.unbanTime, active = true, pairKey = ssid}
-    saveBanList()
-    return stNet, "NET"
   end
 
   if stHwid then return stHwid, "HWID" end
-  if stNet then return stNet, "NET" end
+  if stNet then return stNet, modeNet or "NET" end
   return nil, nil
 end
 
-local function banPlayer(ssid, customDays)
+local function banPlayer(ssid, customDays, banMode)
+  local mode = (banMode == "HWID") and "HWID" or "NET"
   local hwid = knownHwids[ssid]
-  local hwidKey = hwid and ("HWID:" .. hwid) or nil
+  local hwidKey = (mode == "HWID" and hwid) and ("HWID:" .. hwid) or nil
+
   local prevNet = banList[ssid]
   local prevHwid = hwidKey and banList[hwidKey] or nil
   local prevCount = math.max(prevNet and prevNet.count or 0, prevHwid and prevHwid.count or 0)
@@ -64,12 +141,12 @@ local function banPlayer(ssid, customDays)
     label = tostring(autoDays)
   end
 
-  banList[ssid] = {count = newCount, unbanTime = unbanAt, active = true, pairKey = hwidKey}
+  banList[ssid] = {count = newCount, unbanTime = unbanAt, active = true, mode = mode, pairKey = hwidKey}
   if hwidKey then
-    banList[hwidKey] = {count = newCount, unbanTime = unbanAt, active = true, pairKey = ssid}
+    banList[hwidKey] = {count = newCount, unbanTime = unbanAt, active = true, mode = "HWID", pairKey = ssid}
   end
   saveBanList()
-  return label
+  return label, mode
 end
 
 local function unbanPlayer(key)
@@ -90,11 +167,11 @@ local function getActiveBansList()
   local seen = {}
   for key, info in pairs(banList) do
     if not key:find("^HWID:") and not seen[key] then
-      local st = checkSingleKeyBan(key)
+      local st, m = checkSingleKeyBan(key)
       if st then
         seen[key] = true
         local hwidTag = info.pairKey and info.pairKey:gsub("^HWID:", "") or knownHwids[key] or "NoHWID"
-        table.insert(list, {addr = key, hwid = hwidTag, status = st, count = info.count})
+        table.insert(list, {addr = key, hwid = hwidTag, status = st, mode = m or "NET", count = info.count})
       end
     end
   end
@@ -103,9 +180,6 @@ end
 
 loadBanList()
 
--- ==========================================
--- СИНХРОНИЗАЦИЯ С ТЕРМИНАЛАМИ МОДЕРАТОРОВ
--- ==========================================
 local function serializeModData()
   local repParts = {}
   for _, r in ipairs(reports) do
@@ -114,7 +188,7 @@ local function serializeModData()
   end
   local banParts = {}
   for _, b in ipairs(getActiveBansList()) do
-    table.insert(banParts, b.addr .. "|" .. b.status)
+    table.insert(banParts, b.addr .. "|" .. b.status .. " (" .. b.mode .. ")")
   end
   return table.concat(repParts, ";"), table.concat(banParts, ";")
 end
@@ -134,9 +208,6 @@ local function findModIndex(addr)
   return nil
 end
 
--- ==========================================
--- СЕССИИ И ОЧЕРЕДЬ
--- ==========================================
 local sessions = {}
 local function countPlaying()
   local c = 0
@@ -147,7 +218,7 @@ local function countPlaying()
 end
 
 local function promoteQueue()
-  while countPlaying() < MAX_PLAYING do
+  while MAX_PLAYING > countPlaying() do
     local readyRooms = {}
     for _, s in ipairs(sessions) do
       if s.status == "Queued (2/2)" and s.hostAddr and s.guestAddr then
@@ -176,7 +247,7 @@ local function promoteQueue()
     end
   end
   for _, s in ipairs(sessions) do
-    if s.status == "In Queue" and not s.guestAddr and activeOrWaiting < MAX_PLAYING then
+    if s.status == "In Queue" and not s.guestAddr and MAX_PLAYING > activeOrWaiting then
       s.status = "Waiting..."
       activeOrWaiting = activeOrWaiting + 1
       uiDirty = true
@@ -202,32 +273,38 @@ local function getQueuePos(roomId)
   return 1
 end
 
-local function executeBanOnTarget(targetAddr, customDays)
-  local banLabel = banPlayer(targetAddr, customDays)
+local function executeBanOnTarget(targetAddr, customDays, banMode)
+  local banLabel, appliedMode = banPlayer(targetAddr, customDays, banMode)
+  local banCmd = (appliedMode == "HWID") and "HWID_BLOCKED" or "YOU_BANNED"
   local idx, s = findSessionByAddr(targetAddr)
+
   if idx and s then
     local isHost = (s.hostAddr == targetAddr)
     local other = isHost and s.guestAddr or s.hostAddr
     if s.status == "Playing" then
-      modem.send(targetAddr, PORT, "EXPLOIT_BANNED", banLabel)
+      if appliedMode == "HWID" then
+        modem.send(targetAddr, PORT, "HWID_BLOCKED")
+      else
+        modem.send(targetAddr, PORT, "EXPLOIT_BANNED", banLabel)
+      end
       if other then
         modem.send(other, PORT, "MATCH_CANCELLED_ENEMY_EXPLOIT")
       end
       table.remove(sessions, idx)
       promoteQueue()
     elseif s.status == "Queued (2/2)" and not isHost then
-      modem.send(targetAddr, PORT, "YOU_BANNED", banLabel)
+      modem.send(targetAddr, PORT, banCmd, banLabel)
       s.guestAddr = nil
-      s.status = (countPlaying() < MAX_PLAYING) and "Waiting..." or "In Queue"
+      s.status = (MAX_PLAYING > countPlaying()) and "Waiting..." or "In Queue"
       if s.hostAddr then modem.send(s.hostAddr, PORT, "ROOM_STATUS", s.status, getQueuePos(s.id), false) end
     else
-      modem.send(targetAddr, PORT, "YOU_BANNED", banLabel)
+      modem.send(targetAddr, PORT, banCmd, banLabel)
       if other then modem.send(other, PORT, "PEER_LEFT") end
       table.remove(sessions, idx)
       promoteQueue()
     end
   else
-    modem.send(targetAddr, PORT, "YOU_BANNED", banLabel)
+    modem.send(targetAddr, PORT, banCmd, banLabel)
   end
 
   for i = #reports, 1, -1 do
@@ -250,10 +327,10 @@ local function checkAntiCheat(s, isHost, snakeStr, scoreArg, now)
     table.insert(parts, {x = tonumber(px), y = tonumber(py)})
   end
 
-if #parts < 3 then return false end
-local head = parts[1]
-if head.x <= 1 or head.x >= 50 or head.y <= 1 or head.y >= 20 then return true end
-if score < 0 or (score - ac.lastScore) > 1 or (#parts ~= score + 3) then return true end
+  if 3 > #parts then return false end
+  local head = parts[1]
+  if 1 >= head.x or head.x >= 50 or 1 >= head.y or head.y >= 20 then return true end
+if 0 > score or (score - ac.lastScore) > 1 or (#parts ~= score + 3) then return true end
 if ac.lastHead and (head.x ~= ac.lastHead.x or head.y ~= ac.lastHead.y) then
 local isRespawn = (isHost and head.x == 12 and head.y == 10 and score == 0) or
 (not isHost and head.x == 38 and head.y == 10 and score == 0)
@@ -261,7 +338,7 @@ if not isRespawn then
 local dist = math.abs(head.x - ac.lastHead.x) + math.abs(head.y - ac.lastHead.y)
 if dist > 1 then return true end
 local dt = now - ac.lastMoveTime
-if ac.lastMoveTime > 0 and dt < 0.16 then
+if ac.lastMoveTime > 0 and 0.16 > dt then
 ac.strikes = ac.strikes + 1
 if ac.strikes >= 3 then return true end
 else
@@ -286,7 +363,7 @@ gpu.set(3, 5, "ID    HOST SSID          GUEST SSID         STATUS")
 elseif viewMode == "REPORTS" then
 gpu.set(3, 5, "ID    TARGET SSID        REASON")
 else
-gpu.set(3, 5, "NUM   BANNED SSID + HWID           DURATION / REMAINING")
+gpu.set(3, 5, "NUM   BANNED SSID / HWID           TYPE & DURATION")
 end
 gpu.setBackground(0x1A237E); gpu.fill(1, h - 1, w, 2, " ")
 gpu.setForeground(0xFFFFFF)
@@ -328,7 +405,7 @@ end
 return
 end
 if selectedIndex > #sessions then selectedIndex = #sessions end
-if selectedIndex < 1 then selectedIndex = 1 end
+if 1 > selectedIndex then selectedIndex = 1 end
 for row = 1, maxRows do
 local y = listStartY + row - 1
 local s = sessions[row]
@@ -356,7 +433,7 @@ end
 return
 end
 if selectedReportIndex > #reports then selectedReportIndex = #reports end
-if selectedReportIndex < 1 then selectedReportIndex = 1 end
+if 1 > selectedReportIndex then selectedReportIndex = 1 end
 for row = 1, maxRows do
 local y = listStartY + row - 1
 local rep = reports[row]
@@ -381,7 +458,7 @@ end
 return
 end
 if selectedBanIndex > #activeBans then selectedBanIndex = #activeBans end
-if selectedBanIndex < 1 then selectedBanIndex = 1 end
+if 1 > selectedBanIndex then selectedBanIndex = 1 end
 for row = 1, maxRows do
 local y = listStartY + row - 1
 local b = activeBans[row]
@@ -389,8 +466,8 @@ if b then
 local isSelected = (row == selectedBanIndex)
 gpu.setBackground(isSelected and 0x3E2723 or 0x121212); gpu.fill(1, y, w, 1, " ")
 gpu.setForeground(0xFFFFFF)
-local idInfo = b.addr:sub(1, 11) .. "..[" .. b.hwid:sub(1, 9) .. "]"
-local durTxt = (b.status == "UNLIMITED") and "UNLIMITED (NET+HWID)" or (b.status .. "d (NET+HWID)")
+local idInfo = (b.mode == "HWID") and (b.addr:sub(1, 11) .. "..[" .. b.hwid:sub(1, 9) .. "]") or (b.addr:sub(1, 22) .. "..")
+local durTxt = (b.status == "UNLIMITED") and ("UNLIMITED [" .. b.mode .. "]") or (b.status .. "d [" .. b.mode .. "]")
 gpu.set(1, y, string.format("%s#%-4d %-26s %s", isSelected and "> " or "  ", row, idInfo, durTxt))
 else
 gpu.setBackground(0x121212); gpu.fill(1, y, w, 1, " ")
@@ -430,19 +507,19 @@ while true do
 local ev, _, char, code = event.pull("key_down")
 if ev == "key_down" then
 if code == keyboard.keys.up then sel = (sel > 1) and (sel - 1) or #items; render()
-elseif code == keyboard.keys.down then sel = (sel < #items) and (sel + 1) or 1; render()
+elseif code == keyboard.keys.down then sel = (#items > sel) and (sel + 1) or 1; render()
 elseif code == keyboard.keys.enter or char == 13 then return items[sel].days
 elseif code == keyboard.keys.q or code == keyboard.keys.escape or char == 113 then return nil
-elseif char and char >= 49 and char <= 57 then return items[char - 48].days end
+elseif char and char >= 49 and 57 >= char then return items[char - 48].days end
 end
 end
 end
-local function promptBanMenu(targetAddr)
+local function promptDurationType(targetAddr, banMode)
 local sel = 1
 local function render()
 gpu.setBackground(0x1A237E); gpu.setForeground(0xFFFFFF)
 gpu.fill(8, 6, w - 16, 11, " ")
-gpu.set(10, 7, "=== NET+HWID BAN: " .. targetAddr:sub(1, 16) .. ".. ===")
+gpu.set(10, 7, "=== " .. banMode .. " BAN: " .. targetAddr:sub(1, 18) .. ".. ===")
 gpu.setBackground(sel == 1 and 0x37474F or 0x1A237E)
 gpu.fill(10, 10, w - 20, 1, " ")
 gpu.setForeground(sel == 1 and 0x00E676 or 0xFFFFFF)
@@ -467,6 +544,48 @@ elseif code == keyboard.keys.q or code == keyboard.keys.escape or char == 113 th
 end
 end
 end
+local function promptBanMenu(targetAddr)
+local sel = 1
+local function render()
+gpu.setBackground(0x1A237E); gpu.setForeground(0xFFFFFF)
+gpu.fill(8, 6, w - 16, 11, " ")
+gpu.set(10, 7, "=== SELECT BAN TYPE: " .. targetAddr:sub(1, 14) .. ".. ===")
+gpu.setBackground(sel == 1 and 0x37474F or 0x1A237E)
+gpu.fill(10, 10, w - 20, 1, " ")
+gpu.setForeground(sel == 1 and 0x00E676 or 0xFFFFFF)
+gpu.set(11, 10, (sel == 1 and "> " or "  ") .. "1. NET Ban (Network SSID Only)")
+gpu.setBackground(sel == 2 and 0x37474F or 0x1A237E)
+gpu.fill(10, 12, w - 20, 1, " ")
+gpu.setForeground(sel == 2 and 0xFF5252 or 0xFFFFFF)
+gpu.set(11, 12, (sel == 2 and "> " or "  ") .. "2. HWID Ban (Hardware + Error)")
+gpu.setBackground(0x1A237E); gpu.setForeground(0xFFEB3B)
+gpu.set(11, 15, "[UP/DOWN] Move  [ENTER] Next  [ESC] Cancel")
+end
+render()
+while true do
+local ev, _, char, code = event.pull("key_down")
+if ev == "key_down" then
+if code == keyboard.keys.up or code == keyboard.keys.down then
+sel = (sel == 1) and 2 or 1; render()
+elseif code == keyboard.keys.enter or char == 13 then
+local mode = (sel == 1) and "NET" or "HWID"
+local days = promptDurationType(targetAddr, mode)
+if days ~= nil then return days, mode end
+render()
+elseif code == keyboard.keys.one or char == 49 then
+local days = promptDurationType(targetAddr, "NET")
+if days ~= nil then return days, "NET" end
+render()
+elseif code == keyboard.keys.two or char == 50 then
+local days = promptDurationType(targetAddr, "HWID")
+if days ~= nil then return days, "HWID" end
+render()
+elseif code == keyboard.keys.q or code == keyboard.keys.escape or char == 113 then
+return nil, nil
+end
+end
+end
+end
 local function promptUnbanConfirm(targetAddr)
 local sel = 1
 local function render()
@@ -482,7 +601,7 @@ gpu.set(13, 11, (sel == 1 and "> " or "  ") .. "1. No")
 gpu.setBackground(sel == 2 and 0x37474F or 0x1A237E)
 gpu.fill(12, 13, w - 24, 1, " ")
 gpu.setForeground(sel == 2 and 0x00E676 or 0xFFFFFF)
-gpu.set(13, 13, (sel == 2 and "> " or "  ") .. "2. Yes (Unban NET + HWID)")
+gpu.set(13, 13, (sel == 2 and "> " or "  ") .. "2. Yes (Unban)")
 gpu.setBackground(0x1A237E); gpu.setForeground(0x9E9E9E)
 gpu.set(12, 15, "[UP/DOWN] Select   [ENTER] Confirm")
 end
@@ -531,9 +650,9 @@ drawMainList()
 elseif code == keyboard.keys.b and viewMode == "REPORTS" then
 local rep = reports[selectedReportIndex]
 if rep then
-local chosenDays = promptBanMenu(rep.targetAddr)
+local chosenDays, chosenMode = promptBanMenu(rep.targetAddr)
 if chosenDays ~= nil then
-executeBanOnTarget(rep.targetAddr, chosenDays)
+executeBanOnTarget(rep.targetAddr, chosenDays, chosenMode)
 end
 drawMainList()
 end
@@ -586,7 +705,7 @@ if mIdx then
 moderators[mIdx].lastSeen = now
 local repStr, banStr = serializeModData()
 modem.send(sender, MOD_PORT, "MOD_ACCEPTED", mIdx, repStr, banStr)
-elseif #moderators < MAX_MODS then
+elseif MAX_MODS > #moderators then
 table.insert(moderators, {addr = sender, lastSeen = now})
 local repStr, banStr = serializeModData()
 modem.send(sender, MOD_PORT, "MOD_ACCEPTED", #moderators, repStr, banStr)
@@ -602,7 +721,7 @@ modem.send(sender, MOD_PORT, "MOD_SYNC", repStr, banStr)
 elseif cmd == "MOD_DISCONNECT" then
 table.remove(moderators, mIdx); uiDirty = true
 elseif cmd == "MOD_BAN" and arg1 then
-executeBanOnTarget(tostring(arg1), tonumber(arg2))
+executeBanOnTarget(tostring(arg1), tonumber(arg2), tostring(arg3 or "NET"))
 elseif cmd == "MOD_UNBAN" and arg1 then
 local tAddr = tostring(arg1)
 unbanPlayer(tAddr)
@@ -630,7 +749,6 @@ end
 local banSt, banType = getBanStatus(sender, clientHwid)
 if banSt then
 if banType == "HWID" then
--- Скрытый ответ для HWID-бана: клиент выведет ошибку "ipconfig 4443456 H F"
 modem.send(sender, PORT, "HWID_BLOCKED")
 else
 modem.send(sender, PORT, "YOU_BANNED", banSt)
@@ -680,7 +798,7 @@ local busyCount = 0
 for _, s in ipairs(sessions) do
 if s.status == "Playing" or s.status == "Waiting..." then busyCount = busyCount + 1 end
 end
-local initStatus = (busyCount < MAX_PLAYING) and "Waiting..." or "In Queue"
+local initStatus = (MAX_PLAYING > busyCount) and "Waiting..." or "In Queue"
 local newRoom = {
 id = nextRoomId,
 hostAddr = sender,
@@ -713,7 +831,7 @@ if s.id == roomId and s.guestAddr == nil and s.hostAddr ~= sender then
 s.guestAddr = sender
 s.lastGuest = now
 joined = true
-if countPlaying() < MAX_PLAYING then
+if MAX_PLAYING > countPlaying() then
 s.status = "Playing"
 s.lastHost = now
 modem.send(s.hostAddr, PORT, "START_MATCH", s.guestAddr)
@@ -734,7 +852,7 @@ local idx, s = findSessionByAddr(sender)
 if idx and s and s.status == "Playing" then
 local isHost = (sender == s.hostAddr)
 if checkAntiCheat(s, isHost, arg1, arg4, now) then
-executeBanOnTarget(sender, nil)
+executeBanOnTarget(sender, nil, "HWID")
 return
 end
 if isHost then
@@ -756,7 +874,7 @@ local idx, s = findSessionByAddr(sender)
 if idx and s then
 if s.status == "Queued (2/2)" and sender == s.guestAddr then
 s.guestAddr = nil
-s.status = (countPlaying() < MAX_PLAYING) and "Waiting..." or "In Queue"
+s.status = (MAX_PLAYING > countPlaying()) and "Waiting..." or "In Queue"
 if s.hostAddr then modem.send(s.hostAddr, PORT, "ROOM_STATUS", s.status, getQueuePos(s.id), false) end
 else
 local other = (sender == s.hostAddr) and s.guestAddr or s.hostAddr
@@ -777,7 +895,7 @@ local ev, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10 = event.pull(0.05)
 if ev then
 handleEvent(ev, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)
 local processed = 0
-while processed < 80 do
+while 80 > processed do
 local qEv, qa1, qa2, qa3, qa4, qa5, qa6, qa7, qa8, qa9, qa10 = event.pull(0)
 if not qEv then break end
 handleEvent(qEv, qa1, qa2, qa3, qa4, qa5, qa6, qa7, qa8, qa9, qa10)
