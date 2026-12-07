@@ -27,7 +27,7 @@ if not component.isAvailable("internet") then
   return
 end
 
-local GITHUB_URL = "https://githubusercontent.com"
+local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
 local TARGET_PATH = "/home/snake.lua"
 
 showStatus("Connecting to GitHub...", 0xFFEB3B)
