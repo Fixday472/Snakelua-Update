@@ -36,7 +36,7 @@ gpu.setResolution(w, h)
 
 local banList = {}
 local knownHwids = {}
-local playerDonates = {} -- [ssid] = { GOLD = true, SHIELD = true, SHADOW = true }
+local playerDonates = {}
 local reports = {}
 local appeals = {}
 local acLogs = {}
@@ -54,9 +54,6 @@ local nextAcId = 1
 local maintenanceMode = false
 local uiDirty = true
 
--- ==========================================
--- ВЕЧНАЯ БАЗА ДОНАТОВ ПО SSID (NET)
--- ==========================================
 local function loadDonates()
   playerDonates = {}
   if not fs.exists(DONATE_FILE) then return end
@@ -126,9 +123,6 @@ end
 
 loadDonates()
 
--- ==========================================
--- ЛОГИ АНТИЧИТА
--- ==========================================
 local function addAcLog(ssid, reasonText)
   local dayNum = math.floor(os.time() / GAME_DAY_SEC)
   local entry = {
@@ -149,9 +143,6 @@ local function addAcLog(ssid, reasonText)
   uiDirty = true
 end
 
--- ==========================================
--- ЧЁРНЫЙ СПИСОК (NET + HWID)
--- ==========================================
 local function loadBanList()
   banList = {}
   if not fs.exists(BAN_FILE) then return end
@@ -341,18 +332,20 @@ local function promoteQueue()
       chosen.acGuest = {lastMoveTime = 0, strikes = 0, lastHead = nil, lastScore = 0}
       modem.send(chosen.hostAddr, PORT, "START_MATCH", chosen.guestAddr)
       modem.send(chosen.guestAddr, PORT, "START_MATCH", chosen.hostAddr)
-uiDirty = true
-else
-break
-end
-end
-local activeOrWaiting = 0
-for _, s in ipairs(sessions) do
-if s.status == "Playing" or s.status == "Waiting..." then
-activeOrWaiting = activeOrWaiting + 1
-end
-end
-for _, s in ipairs(sessions) do
+      uiDirty = true
+    else
+      break
+    end
+  end
+
+  local activeOrWaiting = 0
+  for _, s in ipairs(sessions) do
+    if s.status == "Playing" or s.status == "Waiting..." then
+      activeOrWaiting = activeOrWaiting + 1
+    end
+  end
+
+  for _, s in ipairs(sessions) do
 if s.status == "In Queue" and not s.guestAddr and MAX_PLAYING > activeOrWaiting then
 s.status = "Waiting..."
 activeOrWaiting = activeOrWaiting + 1
@@ -847,7 +840,7 @@ table.remove(sessions, index)
 promoteQueue()
 uiDirty = true
 end
-local function handleEvent(ev, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)
+local function handleEvent(ev, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11)
 local now = computer.uptime()
 if ev == "key_down" then
 local char, code = a2, a3
@@ -954,7 +947,7 @@ modem.broadcast(PORT, "MASTER_SHUTDOWN")
 gpu.setBackground(0x000000); gpu.setForeground(0xFFFFFF); gpu.setResolution(origW, origH); term.clear(); os.exit()
 end
 elseif ev == "modem_message" then
-local sender, port, cmd, arg1, arg2, arg3, arg4, arg5 = a2, a3, a5, a6, a7, a8, a9, a10
+local sender, port, cmd, arg1, arg2, arg3, arg4, arg5, arg6 = a2, a3, a5, a6, a7, a8, a9, a10, a11
 if port == MOD_PORT then
 local mIdx = findModIndex(sender)
 if cmd == "MOD_CONNECT" then
@@ -1161,13 +1154,13 @@ if isHost then
 s.lastHost = now
 if now - s.lastRelayHost >= 0.22 then
 s.lastRelayHost = now
-if s.guestAddr then modem.send(s.guestAddr, PORT, "PEER_STATE", arg1, arg2, arg3, arg4, arg5) end
+if s.guestAddr then modem.send(s.guestAddr, PORT, "PEER_STATE", arg1, arg2, arg3, arg4, arg5, arg6) end
 end
 else
 s.lastGuest = now
 if now - s.lastRelayGuest >= 0.22 then
 s.lastRelayGuest = now
-if s.hostAddr then modem.send(s.hostAddr, PORT, "PEER_STATE", arg1, arg2, arg3, arg4, arg5) end
+if s.hostAddr then modem.send(s.hostAddr, PORT, "PEER_STATE", arg1, arg2, arg3, arg4, arg5, arg6) end
 end
 end
 end
@@ -1194,14 +1187,14 @@ modem.broadcast(PORT, "MASTER_ONLINE")
 local lastPulseTime = computer.uptime()
 local lastUiCheckTime = computer.uptime()
 while true do
-local ev, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10 = event.pull(0.05)
+local ev, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11 = event.pull(0.05)
 if ev then
-handleEvent(ev, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10)
+handleEvent(ev, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11)
 local processed = 0
 while 80 > processed do
-local qEv, qa1, qa2, qa3, qa4, qa5, qa6, qa7, qa8, qa9, qa10 = event.pull(0)
+local qEv, qa1, qa2, qa3, qa4, qa5, qa6, qa7, qa8, qa9, qa10, qa11 = event.pull(0)
 if not qEv then break end
-handleEvent(qEv, qa1, qa2, qa3, qa4, qa5, qa6, qa7, qa8, qa9, qa10)
+handleEvent(qEv, qa1, qa2, qa3, qa4, qa5, qa6, qa7, qa8, qa9, qa10, qa11)
 processed = processed + 1
 end
 end
