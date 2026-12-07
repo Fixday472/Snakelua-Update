@@ -32,9 +32,10 @@ local w, h = 64, 24
 gpu.setResolution(w, h)
 
 local CATALOG = {
-  GOLD   = { title = "VIP GOLD",   price = 20,  isOnline = true },
-  SHIELD = { title = "SHIELD +1",  price = 50,  isOnline = false },
-  SHADOW = { title = "SHADOW VIP", price = 120, isOnline = true }
+  GOLD    = { title = "VIP GOLD",   price = 20,  isOnline = true },
+  SHIELD  = { title = "SHIELD +1",  price = 50,  isOnline = false },
+  SHADOW  = { title = "SHADOW VIP", price = 120, isOnline = true },
+  LICENSE = { title = "LICENSE 2M", price = 40,  isOnline = true }
 }
 
 local masterAddr = nil
@@ -157,7 +158,8 @@ local function drawUI()
     countRealPending()))
 
   gpu.setBackground(0x212121); gpu.fill(1, 3, w, 1, " "); gpu.setForeground(0xFFEB3B)
-  gpu.set(3, 3, string.format("Prices: GOLD=%d$ | SHIELD=%d$ | SHADOW=%d$", CATALOG.GOLD.price, CATALOG.SHIELD.price, CATALOG.SHADOW.price))
+  gpu.set(3, 3, string.format("GOLD=%d$ | SHIELD=%d$ | SHADOW=%d$ | LIC=%d$",
+    CATALOG.GOLD.price, CATALOG.SHIELD.price, CATALOG.SHADOW.price, CATALOG.LICENSE.price))
 
   gpu.setBackground(0x1B1B1B); gpu.fill(1, 4, w, 1, " "); gpu.setForeground(0x00E5FF)
   gpu.set(3, 4, statusBanner:sub(1, 58))
@@ -198,29 +200,29 @@ local function promptGiveFreeDonate()
   local netBuf = ""
   local step = 1
   local selItem = 1
-  local itemKeys = {"GOLD", "SHIELD", "SHADOW"}
+  local itemKeys = {"GOLD", "SHIELD", "SHADOW", "LICENSE"}
 
   local function render()
     gpu.setBackground(0x1A237E); gpu.setForeground(0xFFFFFF)
-    gpu.fill(6, 5, w - 12, 13, " ")
-    gpu.set(8, 6, "=== ВЫДАТЬ ДОНАТ БЕСПЛАТНО (ADMIN) ===")
+    gpu.fill(6, 4, w - 12, 15, " ")
+    gpu.set(8, 5, "=== ВЫДАТЬ ДОНАТ БЕСПЛАТНО (ADMIN) ===")
 
     gpu.setForeground(step == 1 and 0x00E676 or 0x9E9E9E)
-    gpu.set(8, 8, "1. Введите NET (SSID) клиента:")
-    gpu.setBackground(0x000000); gpu.fill(8, 9, w - 16, 1, " ")
-    gpu.setForeground(0xFFEB3B); gpu.set(9, 9, "> " .. netBuf .. (step == 1 and "_" or ""))
+    gpu.set(8, 7, "1. Введите NET (SSID) клиента:")
+    gpu.setBackground(0x000000); gpu.fill(8, 8, w - 16, 1, " ")
+    gpu.setForeground(0xFFEB3B); gpu.set(9, 8, "> " .. netBuf .. (step == 1 and "_" or ""))
 
     gpu.setBackground(0x1A237E)
     gpu.setForeground(step == 2 and 0x00E676 or 0x9E9E9E)
-    gpu.set(8, 11, "2. Выберите привилегию ([1-3] или [ENTER]):")
+    gpu.set(8, 10, "2. Выберите привилегию ([1-4] или [ENTER]):")
     for i, k in ipairs(itemKeys) do
       local isS = (step == 2 and selItem == i)
       gpu.setForeground(isS and 0x00E676 or 0xFFFFFF)
-      gpu.set(10, 11 + i, string.format("%s%d. %s (%s)", isS and "> " or "  ", i, CATALOG[k].title, k))
+      gpu.set(10, 10 + i, string.format("%s%d. %s (%s)", isS and "> " or "  ", i, CATALOG[k].title, k))
     end
 
     gpu.setForeground(0xFFEB3B)
-    gpu.set(8, 16, "[ENTER] Далее / Выдать   [ESC] Отмена")
+    gpu.set(8, 17, "[ENTER] Далее / Выдать   [ESC] Отмена")
   end
 
   render()
@@ -236,35 +238,35 @@ local function promptGiveFreeDonate()
           netBuf = netBuf .. string.char(char); render()
         end
       elseif step == 2 then
-        if code == keyboard.keys.up then selItem = (selItem > 1) and (selItem - 1) or 3; render()
-        elseif code == keyboard.keys.down then selItem = (3 > selItem) and (selItem + 1) or 1; render()
+        if code == keyboard.keys.up then selItem = (selItem > 1) and (selItem - 1) or #itemKeys; render()
+        elseif code == keyboard.keys.down then selItem = (#itemKeys > selItem) and (selItem + 1) or 1; render()
         elseif code == keyboard.keys.enter or char == 13 then return netBuf, itemKeys[selItem]
-        elseif char and char >= 49 and 51 >= char then return netBuf, itemKeys[char - 48] end
+        elseif char and char >= 49 and 52 >= char then return netBuf, itemKeys[char - 48] end
       end
     end
   end
 end
 
 local function promptEditPrices()
-  local keys = {"GOLD", "SHIELD", "SHADOW"}
+  local keys = {"GOLD", "SHIELD", "SHADOW", "LICENSE"}
   local sel = 1
   local buf = ""
   local editing = false
 
   local function render()
     gpu.setBackground(0x1A237E); gpu.setForeground(0xFFFFFF)
-    gpu.fill(8, 6, w - 16, 11, " ")
-    gpu.set(10, 7, "=== НАСТРОЙКА ЦЕН ДОНАТОВ (USD $) ===")
+    gpu.fill(8, 5, w - 16, 13, " ")
+    gpu.set(10, 6, "=== НАСТРОЙКА ЦЕН ДОНАТОВ (USD $) ===")
     for i, k in ipairs(keys) do
       local isS = (i == sel)
       gpu.setBackground(isS and 0x37474F or 0x1A237E)
-      gpu.fill(10, 8 + i, w - 20, 1, " ")
+      gpu.fill(10, 7 + i, w - 20, 1, " ")
       gpu.setForeground(isS and 0x00E676 or 0xFFFFFF)
       local valTxt = (isS and editing) and (buf .. "_") or (tostring(CATALOG[k].price) .. "$")
-      gpu.set(11, 8 + i, string.format("%s%d. %-12s : %s", isS and "> " or "  ", i, CATALOG[k].title, valTxt))
+      gpu.set(11, 7 + i, string.format("%s%d. %-12s : %s", isS and "> " or "  ", i, CATALOG[k].title, valTxt))
     end
     gpu.setBackground(0x1A237E); gpu.setForeground(0xFFEB3B)
-    gpu.set(10, 14, editing and "[0-9] Цена  [ENTER] Сохранить" or "[UP/DOWN] Выбор  [ENTER] Изменить  [ESC] Выход")
+    gpu.set(10, 15, editing and "[0-9] Цена  [ENTER] Сохранить" or "[UP/DOWN] Выбор  [ENTER] Изменить  [ESC] Выход")
   end
 
   render()
@@ -273,8 +275,8 @@ local function promptEditPrices()
     if ev == "key_down" then
       if not editing then
         if code == keyboard.keys.escape or code == keyboard.keys.q then return
-        elseif code == keyboard.keys.up then sel = (sel > 1) and (sel - 1) or 3; render()
-        elseif code == keyboard.keys.down then sel = (3 > sel) and (sel + 1) or 1; render()
+        elseif code == keyboard.keys.up then sel = (sel > 1) and (sel - 1) or #keys; render()
+        elseif code == keyboard.keys.down then sel = (#keys > sel) and (sel + 1) or 1; render()
         elseif code == keyboard.keys.enter or char == 13 then editing = true; buf = ""; render() end
       else
         if code == keyboard.keys.escape then editing = false; render()
@@ -283,14 +285,13 @@ local function promptEditPrices()
           local num = tonumber(buf)
           if num and num > 0 then CATALOG[keys[sel]].price = num end
           editing = false; render()
-        elseif char and char >= 48 and 57 >= char and 5 > #buf then
-          buf = buf .. string.char(char); render()
-        end
-      end
-    end
-  end
+          elseif char and char >= 48 and 57 >= char and 5 > #buf then
+buf = buf .. string.char(char); render()
 end
-
+end
+end
+end
+end
 modem.broadcast(MASTER_PORT, "DONATE_HELLO")
 modem.broadcast(BANK_PORT, "BANK_PING")
 drawUI()
@@ -481,7 +482,7 @@ end
 end
 elseif port == DONATE_PORT then
 if cmd == "DONATE_PING" then
-modem.send(sender, DONATE_PORT, "server_is_alive", masterStatus)
+modem.send(sender, DONATE_PORT, "server_is_alive", masterStatus, CATALOG.LICENSE.price)
 elseif cmd == "BUY_DONATE" then
 local code = tostring(arg1 or "")
 local itemInfo = CATALOG[code]
