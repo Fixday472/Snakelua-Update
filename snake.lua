@@ -45,8 +45,8 @@ gpu.setResolution(width, height)
 -- ==========================================
 -- ВЕРСИЯ И ССЫЛКА НА GITHUB
 -- ==========================================
-local VERSION = "3.8"
-local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
+local VERSION = "3.9"
+local GITHUB_URL = "https://githubusercontent.com"
 local isUpdateExist = false
 local netStatus = nil
 
@@ -125,11 +125,11 @@ local function syncDonatesFromServerList(listStr)
   saveVipData()
 end
 
-local function drawMyStyledSnake(snakeTable, defaultColor)
+local function drawStyledSnake(snakeTable, defaultColor, skinName)
   for idx, p in ipairs(snakeTable) do
-    if vipData.activeSkin == "GOLD" then
+    if skinName == "GOLD" then
       gpu.setForeground(0xFFD700)
-    elseif vipData.activeSkin == "SHADOW" then
+    elseif skinName == "SHADOW" then
       gpu.setForeground((idx % 2 == 1) and 0x1A1A1A or 0x9C27B0)
     else
       gpu.setForeground(defaultColor)
@@ -319,9 +319,8 @@ local function promptCardPayment(modem, donateAddr, DONATE_PORT, MASTER_PORT, BA
     gpu.set(4, 10, "3. CVC-код (3 цифры на обороте):")
     gpu.setBackground(0x000000); gpu.fill(4, 11, width - 6, 1, " ")
     gpu.setForeground(0xFFEB3B); gpu.set(5, 11, "> " .. bufCvc .. (step == 3 and "_" or ""))
-
     gpu.setBackground(0x121212); gpu.setForeground(0xFFFFFF)
-    gpu.set(4, 14, "[ENTER] Далее / Оплатить   [ESC] Отмена")
+gpu.set(4, 14, "[ENTER] Далее / Оплатить   [ESC] Отмена")
 if statusMsg then
 gpu.setForeground(step == 4 and 0x00E5FF or 0xFF5252)
 gpu.set(4, 17, statusMsg:sub(1, 44))
@@ -707,7 +706,7 @@ end
 end
 end
 -- ==========================================
--- ONLINE MASTER (HWID + ANTICHEAT + REPORT [R])
+-- ONLINE MASTER (HWID + ANTICHEAT + REPORT [R] + PEER SKINS)
 -- ==========================================
 local function runOnlineGame(modem, masterAddr, enemyAddr, PORT, isHost)
 drawArena(0x1B5E20)
@@ -717,6 +716,7 @@ local mScore, enemyScore = 0, 0
 local mFood, mSpeed, waitingNewFood, guestEats, lastGuestEats = {x = 25, y = 10}, 0.24, false, 0, 0
 local myColor = isHost and 0x000000 or 0x00E5FF
 local peerColor = isHost and 0x00E5FF or 0x000000
+local peerSkin = "DEFAULT"
 local inReport = false
 local reportSent = false
 local function drawAll()
@@ -724,9 +724,8 @@ if inReport then return end
 gpu.setBackground(0x2E7D32)
 gpu.setForeground(0xFFFFFF)
 gpu.set(mFood.x, mFood.y, "🍎")
-gpu.setForeground(peerColor)
-for _, p in ipairs(peerSnake) do gpu.set(p.x, p.y, "■") end
-drawMyStyledSnake(mySnake, myColor)
+drawStyledSnake(peerSnake, peerColor, peerSkin)
+drawStyledSnake(mySnake, myColor, vipData.activeSkin)
 end
 local function drawHUD(ping)
 if inReport then return end
@@ -770,8 +769,8 @@ for _, p in ipairs(mySnake) do
 table.insert(ser, p.x .. "," .. p.y)
 end
 local snakeStr = table.concat(ser, ";")
-modem.send(masterAddr, PORT, "GAME_STATE", snakeStr, mFood.x, mFood.y, mScore, guestEats)
-return snakeStr .. "|" .. mFood.x .. "|" .. mFood.y .. "|" .. mScore .. "|" .. guestEats
+modem.send(masterAddr, PORT, "GAME_STATE", snakeStr, mFood.x, mFood.y, mScore, guestEats, vipData.activeSkin)
+return snakeStr .. "|" .. mFood.x .. "|" .. mFood.y .. "|" .. mScore .. "|" .. guestEats .. "|" .. vipData.activeSkin
 end
 local lastSentPayload, lastSentTime = "", 0
 local function respawn()
@@ -788,7 +787,7 @@ drawAll()
 end
 local lastPkt, lastPeer, lastPingSent, ping, waitAck, lastMove = computer.uptime(), computer.uptime(), computer.uptime(), 50, false, computer.uptime()
 local reportBuffer = ""
-local function onPacket(cmd, p1, p2, p3, p4, p5, now)
+local function onPacket(cmd, p1, p2, p3, p4, p5, p6, now)
 lastPkt = now
 if waitAck then
 ping = math.max(1, math.floor((now - lastPingSent) * 1000))
@@ -819,6 +818,7 @@ drawAll()
 elseif cmd == "PEER_STATE" and p1 then
 lastPeer = now
 if p4 then enemyScore = tonumber(p4) or enemyScore end
+if p6 and p6 ~= "" then peerSkin = tostring(p6) end
 if not inReport then
 gpu.setBackground(0x2E7D32)
 for _, p in ipairs(peerSnake) do gpu.set(p.x, p.y, " ") end
@@ -855,7 +855,7 @@ end
 respawn()
 drawHUD(ping)
 while true do
-local id, _, a1, a2, _, cmd, p1, p2, p3, p4, p5 = event.pull(math.max(0.01, mSpeed - (computer.uptime() - lastMove)))
+local id, _, a1, a2, _, cmd, p1, p2, p3, p4, p5, p6 = event.pull(math.max(0.01, mSpeed - (computer.uptime() - lastMove)))
 local now = computer.uptime()
 if id == "key_down" then
 if inReport then
@@ -896,28 +896,28 @@ exitGame(string.format("Match over! You: %d | Enemy: %d", mScore, enemyScore))
 end
 end
 elseif id == "modem_message" and a2 == PORT and a1 == masterAddr then
-local latestCmd, lp1, lp2, lp3, lp4, lp5 = cmd, p1, p2, p3, p4, p5
+local latestCmd, lp1, lp2, lp3, lp4, lp5, lp6 = cmd, p1, p2, p3, p4, p5, p6
 if latestCmd == "server_m" or latestCmd == "FORCE_STOP" or latestCmd == "PEER_LEFT" or
 latestCmd == "EXPLOIT_BANNED" or latestCmd == "MATCH_CANCELLED_ENEMY_EXPLOIT" or
 latestCmd == "YOU_BANNED" or latestCmd == "HWID_BLOCKED" or
 latestCmd == "APPLY_DONATE" or latestCmd == "REVOKE_DONATE" then
-onPacket(latestCmd, lp1, lp2, lp3, lp4, lp5, computer.uptime())
+onPacket(latestCmd, lp1, lp2, lp3, lp4, lp5, lp6, computer.uptime())
 end
 while true do
-local mEv, _, mS, mP, _, mC, mp1, mp2, mp3, mp4, mp5 = event.pull(0, "modem_message")
+local mEv, _, mS, mP, _, mC, mp1, mp2, mp3, mp4, mp5, mp6 = event.pull(0, "modem_message")
 if not mEv then break end
 if mP == PORT and mS == masterAddr then
 if mC == "server_m" or mC == "FORCE_STOP" or mC == "PEER_LEFT" or
 mC == "EXPLOIT_BANNED" or mC == "MATCH_CANCELLED_ENEMY_EXPLOIT" or
 mC == "YOU_BANNED" or mC == "HWID_BLOCKED" or
 mC == "APPLY_DONATE" or mC == "REVOKE_DONATE" then
-onPacket(mC, mp1, mp2, mp3, mp4, mp5, computer.uptime())
+onPacket(mC, mp1, mp2, mp3, mp4, mp5, mp6, computer.uptime())
 elseif mC == "PEER_STATE" then
-latestCmd, lp1, lp2, lp3, lp4, lp5 = mC, mp1, mp2, mp3, mp4, mp5
+latestCmd, lp1, lp2, lp3, lp4, lp5, lp6 = mC, mp1, mp2, mp3, mp4, mp5, mp6
 end
 end
 end
-onPacket(latestCmd, lp1, lp2, lp3, lp4, lp5, computer.uptime())
+onPacket(latestCmd, lp1, lp2, lp3, lp4, lp5, lp6, computer.uptime())
 end
 now = computer.uptime()
 local silence = now - lastPkt
@@ -969,7 +969,7 @@ for _, p in ipairs(mySnake) do
 table.insert(ser, p.x .. "," .. p.y)
 end
 local snakeStr = table.concat(ser, ";")
-local payloadKey = snakeStr .. "|" .. mFood.x .. "|" .. mFood.y .. "|" .. mScore .. "|" .. guestEats
+local payloadKey = snakeStr .. "|" .. mFood.x .. "|" .. mFood.y .. "|" .. mScore .. "|" .. guestEats .. "|" .. vipData.activeSkin
 if payloadKey ~= lastSentPayload or (now - lastSentTime >= 1.5) then
 lastSentPayload = payloadKey
 lastSentTime = now
@@ -977,7 +977,7 @@ if not waitAck then
 lastPingSent = now
 waitAck = true
 end
-modem.send(masterAddr, PORT, "GAME_STATE", snakeStr, mFood.x, mFood.y, mScore, guestEats)
+modem.send(masterAddr, PORT, "GAME_STATE", snakeStr, mFood.x, mFood.y, mScore, guestEats, vipData.activeSkin)
 end
 drawAll()
 drawHUD(ping)
@@ -1199,7 +1199,8 @@ elseif qC == "PEER_LEFT" then
 abort("Host closed the lobby", 0xFF5252); break
 elseif qC == "ROOM_STATUS" then
 qPos = tonumber(qp2) or 1
-drawGuestQueueScreen(qPos)
+drawGuest
+QueueScreen(qPos)
 elseif qC == "START_MATCH" then
 runOnlineGame(modem, masterAddr, qp1, PORT, false); return true
 end
@@ -1334,7 +1335,7 @@ end
 gpu.setBackground(0x2E7D32)
 gpu.setForeground(0xFFFFFF)
 gpu.set(food.x, food.y, "🍎")
-drawMyStyledSnake(snake, 0x000000)
+drawStyledSnake(snake, 0x000000, vipData.activeSkin)
 gpu.setBackground(isHardcore and 0x9E9E9E or 0x1B5E20)
 gpu.setForeground(0xFFFFFF)
 gpu.set(3, 1, " Mode: " .. (isHardcore and "HARDCORE" or "Classic") .. " | Apples: " .. score .. " | Shields: " .. shields .. " ")
