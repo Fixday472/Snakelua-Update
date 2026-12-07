@@ -284,12 +284,13 @@ local function promptEditPrices()
           if num and num > 0 then CATALOG[keys[sel]].price = num end
           editing = false; render()
         elseif char and char >= 48 and 57 >= char and 5 > #buf then
-buf = buf .. string.char(char); render()
+          buf = buf .. string.char(char); render()
+        end
+      end
+    end
+  end
 end
-end
-end
-end
-end
+
 modem.broadcast(MASTER_PORT, "DONATE_HELLO")
 modem.broadcast(BANK_PORT, "BANK_PING")
 drawUI()
@@ -355,28 +356,42 @@ lastSend = 0,
 warnedSlow = false
 })
 savePendingTasks()
-statusBanner = string.format("Pending #%s: Grant %s -> %s..", rId, itemCode, targetNet:sub(1, 12))
+statusBanner = string.format("Granting %s -> %s..", itemCode, targetNet:sub(1, 14))
 end
 drawUI()
 elseif code == keyboard.keys.r and #activeGrants > 0 then
 local target = activeGrants[selectedIdx]
 if target then
+local tNet, tCode = target.net, target.code
+removeGrantRecord(tNet, tCode)
+local alreadyQueued = false
+for _, pt in ipairs(pendingTasks) do
+if pt.action == "REVOKE" and pt.buyerAddr == tNet and pt.itemCode == tCode then
+alreadyQueued = true
+break
+end
+end
+if not alreadyQueued then
 local rId = tostring(nextReqId)
 nextReqId = nextReqId + 1
 table.insert(pendingTasks, {
 reqId = rId,
 action = "REVOKE",
-buyerAddr = target.net,
-itemCode = target.code,
+buyerAddr = tNet,
+itemCode = tCode,
 state = "SYNC_MASTER",
 createdAt = now,
-lastSend = 0,
-warnedSlow = false
+lastSend = now,
+warnedSlow = true
 })
 savePendingTasks()
-statusBanner = string.format("Pending #%s: Revoke %s <- %s..", rId, target.code, target.net:sub(1, 12))
+if masterAddr and masterStatus == "ONLINE" then
+modem.send(masterAddr, MASTER_PORT, "DONATE_REVOKE", rId, tNet, tCode)
 end
+end
+statusBanner = string.format("Removed %s from %s..", tCode, tNet:sub(1, 14))
 drawUI()
+end
 end
 elseif ev == "modem_message" then
 local sender, port, cmd, arg1, arg2, arg3, arg4, arg5 = a2, a3, a5, a6, a7, a8, a9, a10
