@@ -45,10 +45,100 @@ gpu.setResolution(width, height)
 -- ==========================================
 -- ВЕРСИЯ И ССЫЛКА НА GITHUB
 -- ==========================================
-local VERSION = "3.7"
+local VERSION = "3.8"
 local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
 local isUpdateExist = false
 local netStatus = nil
+
+-- ==========================================
+-- ДОНАТЫ И СКИНЫ (GOLD / SHIELD / SHADOW)
+-- ==========================================
+local VIP_FILE = "/home/snake_vip.db"
+local vipData = { goldSkin = false, startShield = false, shadowSkin = false, activeSkin = "DEFAULT" }
+
+local function loadVipData()
+  if not fs.exists(VIP_FILE) then return end
+  local f = io.open(VIP_FILE, "r")
+  if not f then return end
+  local raw = f:read("*a") or ""
+  f:close()
+  vipData.goldSkin = raw:find("GOLD=1") ~= nil
+  vipData.startShield = raw:find("SHIELD=1") ~= nil
+  vipData.shadowSkin = raw:find("SHADOW=1") ~= nil
+  local sk = raw:match("SKIN=([A-Z]+)")
+  if sk then vipData.activeSkin = sk end
+end
+
+local function saveVipData()
+  local f = io.open(VIP_FILE, "w")
+  if not f then return end
+  f:write(string.format("GOLD=%d;SHIELD=%d;SHADOW=%d;SKIN=%s",
+    vipData.goldSkin and 1 or 0,
+    vipData.startShield and 1 or 0,
+    vipData.shadowSkin and 1 or 0,
+    vipData.activeSkin))
+  f:close()
+end
+
+local function applyDonateCode(code)
+  if code == "GOLD" then
+    vipData.goldSkin = true
+    vipData.activeSkin = "GOLD"
+  elseif code == "SHIELD" then
+    vipData.startShield = true
+  elseif code == "SHADOW" then
+    vipData.shadowSkin = true
+    vipData.activeSkin = "SHADOW"
+  end
+  saveVipData()
+end
+
+local function revokeDonateCode(code)
+  if code == "GOLD" then
+    vipData.goldSkin = false
+    if vipData.activeSkin == "GOLD" then vipData.activeSkin = "DEFAULT" end
+  elseif code == "SHIELD" then
+    vipData.startShield = false
+  elseif code == "SHADOW" then
+    vipData.shadowSkin = false
+    if vipData.activeSkin == "SHADOW" then vipData.activeSkin = "DEFAULT" end
+  end
+  saveVipData()
+end
+
+local function syncDonatesFromServerList(listStr)
+  if listStr == nil then return end
+  vipData.goldSkin = false
+  vipData.startShield = false
+  vipData.shadowSkin = false
+  for code in tostring(listStr):gmatch("([^,]+)") do
+    if code == "GOLD" then vipData.goldSkin = true
+    elseif code == "SHIELD" then vipData.startShield = true
+    elseif code == "SHADOW" then vipData.shadowSkin = true end
+  end
+  if vipData.activeSkin == "GOLD" and not vipData.goldSkin then vipData.activeSkin = "DEFAULT" end
+  if vipData.activeSkin == "SHADOW" and not vipData.shadowSkin then vipData.activeSkin = "DEFAULT" end
+  if vipData.activeSkin == "DEFAULT" then
+    if vipData.shadowSkin then vipData.activeSkin = "SHADOW"
+    elseif vipData.goldSkin then vipData.activeSkin = "GOLD" end
+  end
+  saveVipData()
+end
+
+local function drawMyStyledSnake(snakeTable, defaultColor)
+  for idx, p in ipairs(snakeTable) do
+    if vipData.activeSkin == "GOLD" then
+      gpu.setForeground(0xFFD700)
+    elseif vipData.activeSkin == "SHADOW" then
+      gpu.setForeground((idx % 2 == 1) and 0x1A1A1A or 0x9C27B0)
+    else
+      gpu.setForeground(defaultColor)
+    end
+    gpu.set(p.x, p.y, "■")
+  end
+end
+
+loadVipData()
 
 local function checkGitHubUpdate()
   if not component.isAvailable("internet") then
@@ -177,161 +267,484 @@ local function formatBanText(val)
 end
 
 -- ==========================================
+-- МАГАЗИН ДОНАТОВ (ВЕРТИКАЛЬНЫЕ КАРТОЧКИ + ПРОВЕРКА БАНКА)
+-- ==========================================
+local function promptCardPayment(modem, donateAddr, DONATE_PORT, MASTER_PORT, BANK_PORT, itemObj)
+  gpu.setBackground(0x121212); gpu.fill(1, 1, width, height, " ")
+  gpu.setForeground(0xFFEB3B)
+  gpu.set(11, 10, "Checking Bank Server status...")
+  modem.broadcast(BANK_PORT, "BANK_PING")
+
+  local bankAlive, bDead = false, computer.uptime() + 3.5
+  while bDead > computer.uptime() do
+    local ev, _, _, port, _, cmd = event.pull(0.4, "modem_message")
+    if ev and port == BANK_PORT and cmd == "bank_is_alive" then
+      bankAlive = true; break
+    end
+  end
+
+  if not bankAlive then
+    gpu.setForeground(0xFF5252); gpu.fill(1, 1, width, height, " ")
+    gpu.set(9, 9, "Bank Server is OFFLINE!")
+    gpu.set(7, 11, "Ввод данных карты недоступен")
+    os.sleep(2.2)
+    return false, nil
+  end
+
+  local step = 1
+  local bufNum, bufExp, bufCvc = "", "", ""
+  local statusMsg = nil
+  local payDeadline = 0
+
+  local function render()
+    gpu.setBackground(0x121212); gpu.fill(1, 1, width, height, " ")
+    gpu.setBackground(0x4A148C); gpu.fill(1, 1, width, 2, " "); gpu.setForeground(0xFFFFFF)
+    gpu.set(9, 1, "=== ОПЛАТА БАНКОВСКОЙ КАРТОЙ ===")
+    gpu.set(7, 2, string.format("Товар: %s | Цена: %d$", itemObj.title, itemObj.price))
+
+    gpu.setBackground(0x121212)
+    gpu.setForeground(step == 1 and 0x00E676 or 0x9E9E9E)
+    gpu.set(4, 4, "1. Номер карты (16 цифр):")
+    gpu.setBackground(0x000000); gpu.fill(4, 5, width - 6, 1, " ")
+    gpu.setForeground(0xFFEB3B); gpu.set(5, 5, "> " .. bufNum .. (step == 1 and "_" or ""))
+
+    gpu.setBackground(0x121212)
+    gpu.setForeground(step == 2 and 0x00E676 or 0x9E9E9E)
+    gpu.set(4, 7, "2. Срок действия (День окончания):")
+    gpu.setBackground(0x000000); gpu.fill(4, 8, width - 6, 1, " ")
+    gpu.setForeground(0xFFEB3B); gpu.set(5, 8, "> " .. bufExp .. (step == 2 and "_" or ""))
+
+    gpu.setBackground(0x121212)
+    gpu.setForeground(step == 3 and 0x00E676 or 0x9E9E9E)
+    gpu.set(4, 10, "3. CVC-код (3 цифры на обороте):")
+    gpu.setBackground(0x000000); gpu.fill(4, 11, width - 6, 1, " ")
+    gpu.setForeground(0xFFEB3B); gpu.set(5, 11, "> " .. bufCvc .. (step == 3 and "_" or ""))
+
+    gpu.setBackground(0x121212); gpu.setForeground(0xFFFFFF)
+    gpu.set(4, 14, "[ENTER] Далее / Оплатить   [ESC] Отмена")
+if statusMsg then
+gpu.setForeground(step == 4 and 0x00E5FF or 0xFF5252)
+gpu.set(4, 17, statusMsg:sub(1, 44))
+end
+end
+render()
+while true do
+local ev, _, a1, a2, _, cmd, p1, p2 = event.pull(0.25)
+local now = computer.uptime()
+if step == 4 and now > payDeadline then
+step = 1
+statusMsg = "Таймаут ответа от банка/сервера!"
+render()
+end
+if ev == "modem_message" then
+if a2 == DONATE_PORT and a1 == donateAddr then
+if cmd == "DONATE_GRANTED" then
+applyDonateCode(p1 or itemObj.code)
+return true, "Успешно куплено: " .. itemObj.title .. "!"
+elseif cmd == "DONATE_PENDING_WARN" then
+applyDonateCode(p2 or itemObj.code)
+return true, "Оплачено! Сервер занят (Pending)"
+elseif cmd == "DONATE_FAIL" then
+step = 1
+statusMsg = tostring(p1 or "Оплата отклонена банком!")
+render()
+end
+elseif a2 == MASTER_PORT and cmd == "APPLY_DONATE" then
+applyDonateCode(p1 or itemObj.code)
+syncDonatesFromServerList(p2)
+return true, "Успешно куплено: " .. itemObj.title .. "!"
+end
+elseif ev == "key_down" and step ~= 4 then
+if a2 == keyboard.keys.escape then
+return false, nil
+elseif a2 == keyboard.keys.back then
+if step == 1 and #bufNum > 0 then bufNum = bufNum:sub(1, -2)
+elseif step == 2 and #bufExp > 0 then bufExp = bufExp:sub(1, -2)
+elseif step == 3 and #bufCvc > 0 then bufCvc = bufCvc:sub(1, -2) end
+render()
+elseif a2 == keyboard.keys.enter or a1 == 13 then
+if step == 1 then
+local clean = bufNum:gsub("%s+", "")
+if #clean == 16 then step = 2; statusMsg = nil else statusMsg = "Введите ровно 16 цифр карты!" end
+render()
+elseif step == 2 then
+if #bufExp > 0 then step = 3; statusMsg = nil else statusMsg = "Введите день окончания карты!" end
+render()
+elseif step == 3 then
+if #bufCvc == 3 then
+step = 4
+payDeadline = now + 8.0
+statusMsg = "Связь с банком и мастером..."
+render()
+modem.send(donateAddr, DONATE_PORT, "BUY_DONATE", itemObj.code, itemObj.price, bufNum:gsub("%s+", ""), bufExp, bufCvc)
+else
+statusMsg = "Введите 3 цифры CVC!"
+render()
+end
+end
+elseif a1 and ((a1 >= 48 and 57 >= a1) or a1 == 32) then
+local ch = string.char(a1)
+if step == 1 and 19 > #bufNum then bufNum = bufNum .. ch
+elseif step == 2 and 6 > #bufExp and a1 ~= 32 then bufExp = bufExp .. ch
+elseif step == 3 and 3 > #bufCvc and a1 ~= 32 then bufCvc = bufCvc .. ch end
+render()
+end
+end
+end
+end
+local function openDonateShop()
+if not component.isAvailable("modem") then
+gpu.setBackground(0x000000); gpu.setForeground(0xFF5252); term.clear()
+gpu.set(8, 10, "Wireless Card is required!"); os.sleep(2); return
+end
+local modem = component.modem
+if not modem.isWireless() or 400 > modem.setStrength(400) then
+gpu.setBackground(0x000000); gpu.setForeground(0xFF5252); term.clear()
+gpu.set(7, 10, "Tier 2 Wireless Card is required!"); os.sleep(2); return
+end
+local MASTER_PORT = 2026
+local BANK_PORT = 2030
+local DONATE_PORT = 2035
+modem.open(MASTER_PORT)
+modem.open(BANK_PORT)
+modem.open(DONATE_PORT)
+gpu.setBackground(0x000000); gpu.setForeground(0xFFFFFF); term.clear()
+gpu.set(11, 10, "Connecting to Donate Server...")
+modem.broadcast(DONATE_PORT, "DONATE_PING")
+modem.broadcast(MASTER_PORT, "SYNC_MY_DONATES", HWID)
+local donateAddr, masterShopStatus, dl = nil, "OFFLINE", computer.uptime() + 4.5
+while dl > computer.uptime() do
+local ev, _, sender, port, _, cmd, p1 = event.pull(0.5, "modem_message")
+if ev then
+if port == DONATE_PORT and cmd == "server_is_alive" then
+donateAddr = sender
+masterShopStatus = tostring(p1 or "OFFLINE")
+break
+elseif port == MASTER_PORT and cmd == "DONATE_LIST" then
+syncDonatesFromServerList(p1)
+end
+end
+end
+if not donateAddr then
+gpu.setForeground(0xFF5252); term.clear()
+gpu.set(12, 10, "Donate Server offline!"); os.sleep(2); return
+end
+local cards = {
+{
+code = "GOLD",
+title = "VIP GOLD",
+price = 20,
+isOnline = true,
+color = 0xFFD700,
+desc1 = "Золотой",
+desc2 = "цвет",
+desc3 = "твоей",
+desc4 = "змейки",
+owned = function() return vipData.goldSkin end
+},
+{
+code = "SHIELD",
+title = "SHIELD +1",
+price = 50,
+isOnline = false,
+color = 0x00E5FF,
+desc1 = "+1 щит",
+desc2 = "на старте",
+desc3 = "в оффлайн",
+desc4 = "режимах",
+owned = function() return vipData.startShield end
+},
+{
+code = "SHADOW",
+title = "NEON VIP",
+price = 120,
+isOnline = true,
+color = 0x9C27B0,
+desc1 = "Тёмный и",
+desc2 = "фиолетовый",
+desc3 = "сегменты",
+desc4 = "змейки",
+owned = function() return vipData.shadowSkin end
+}
+}
+local selected = 1
+local bannerMsg = nil
+local function renderShop()
+gpu.setBackground(0x121212); gpu.fill(1, 1, width, height, " ")
+gpu.setBackground(0x4A148C); gpu.fill(1, 1, width, 1, " "); gpu.setForeground(0xFFFFFF)
+gpu.set(13, 1, "=== DONATE SHOP (1 DIA = 10$) ===")
+local boxW = 14
+local boxH = 12
+local startY = 3
+local positions = {3, 19, 35}
+for i, item in ipairs(cards) do
+local bx = positions[i]
+local isSel = (i == selected)
+local isOwned = item.owned()
+local isLocked = (item.isOnline and masterShopStatus ~= "ONLINE" and not isOwned)
+if isLocked then
+gpu.setBackground(isSel and 0xB71C1C or 0x4E342E)
+else
+gpu.setBackground(isSel and 0x00E676 or 0x37474F)
+end
+gpu.fill(bx, startY, boxW, boxH, " ")
+gpu.setBackground(isSel and 0x263238 or 0x1C1C1C)
+gpu.fill(bx + 1, startY + 1, boxW - 2, boxH - 2, " ")
+gpu.setForeground(isLocked and 0x9E9E9E or item.color)
+gpu.set(bx + 2, startY + 1, item.title)
+gpu.setForeground(isLocked and 0x757575 or 0xFFFFFF)
+gpu.set(bx + 2, startY + 3, item.desc1)
+gpu.set(bx + 2, startY + 4, item.desc2)
+gpu.set(bx + 2, startY + 5, item.desc3)
+gpu.set(bx + 2, startY + 6, item.desc4)
+if isOwned then
+gpu.setForeground(0x00E676)
+gpu.set(bx + 2, startY + 9, "[КУПЛЕНО]")
+elseif isLocked then
+gpu.setForeground(0xFF5252)
+gpu.set(bx + 2, startY + 9, "[ЗАБЛОК.]")
+else
+gpu.setForeground(0xFFEB3B)
+gpu.set(bx + 4, startY + 9, string.format("%d$", item.price))
+end
+end
+gpu.setBackground(0x121212)
+gpu.setForeground(0x00E5FF)
+gpu.set(3, 16, "[S] Скин: " .. vipData.activeSkin .. " | Master: " .. masterShopStatus)
+if bannerMsg then
+gpu.setForeground(0xFFEB3B)
+gpu.set(3, 17, bannerMsg:sub(1, 44))
+elseif masterShopStatus ~= "ONLINE" then
+gpu.setForeground(0xFF5252)
+gpu.set(3, 17, "Master оффлайн/техработы: доступен только Щит!")
+end
+gpu.setBackground(0x212121); gpu.fill(1, height - 1, width, 2, " ")
+gpu.setForeground(0xFFFFFF)
+gpu.set(3, height - 1, "[A / D] Выбор карточки   [ENTER] Купить")
+gpu.set(3, height,     "[S] Сменить скин         [Q] Назад в меню")
+end
+renderShop()
+while true do
+local ev, _, a1, a2, _, cmd, p1, p2 = event.pull(0.25)
+if ev == "modem_message" then
+if a2 == DONATE_PORT and cmd == "SHOP_STATUS_UPDATE" then
+masterShopStatus = tostring(p1 or "OFFLINE")
+renderShop()
+elseif a2 == MASTER_PORT then
+if cmd == "APPLY_DONATE" then
+applyDonateCode(p1)
+syncDonatesFromServerList(p2)
+bannerMsg = "Привилегия активирована!"
+renderShop()
+elseif cmd == "REVOKE_DONATE" then
+revokeDonateCode(p1)
+syncDonatesFromServerList(p2)
+bannerMsg = "Привилегия снята администратором!"
+renderShop()
+elseif cmd == "DONATE_LIST" then
+syncDonatesFromServerList(p1)
+renderShop()
+end
+end
+elseif ev == "key_down" then
+if a2 == keyboard.keys.q or a1 == 113 then
+return
+elseif a2 == keyboard.keys.a or a1 == 97 or a2 == keyboard.keys.left then
+selected = (selected > 1) and (selected - 1) or #cards
+bannerMsg = nil
+renderShop()
+elseif a2 == keyboard.keys.d or a1 == 100 or a2 == keyboard.keys.right then
+selected = (#cards > selected) and (selected + 1) or 1
+bannerMsg = nil
+renderShop()
+elseif a2 == keyboard.keys.s or a1 == 115 then
+if vipData.activeSkin == "DEFAULT" and vipData.goldSkin then vipData.activeSkin = "GOLD"
+elseif (vipData.activeSkin == "DEFAULT" or vipData.activeSkin == "GOLD") and vipData.shadowSkin then vipData.activeSkin = "SHADOW"
+else vipData.activeSkin = "DEFAULT" end
+saveVipData()
+renderShop()
+elseif a2 == keyboard.keys.enter or a1 == 13 then
+local chosen = cards[selected]
+if chosen.owned() then
+if chosen.code == "GOLD" then vipData.activeSkin = "GOLD"; saveVipData(); bannerMsg = "Надет скин: VIP GOLD"
+elseif chosen.code == "SHADOW" then vipData.activeSkin = "SHADOW"; saveVipData(); bannerMsg = "Надет скин: NEON VIP (Shadow)"
+else bannerMsg = "Стартовый щит уже активен!" end
+renderShop()
+elseif chosen.isOnline and masterShopStatus ~= "ONLINE" then
+bannerMsg = "Master " .. masterShopStatus .. "! Доступен только Щит"
+renderShop()
+else
+local ok, resMsg = promptCardPayment(modem, donateAddr, DONATE_PORT, MASTER_PORT, BANK_PORT, chosen)
+if ok and resMsg then
+bannerMsg = resMsg
+end
+renderShop()
+end
+end
+end
+end
+end
+-- ==========================================
 -- ЭКРАН БАНА С ПОДАЧЕЙ АПЕЛЛЯЦИИ [A]
 -- ==========================================
 local function showBanAndAppealScreen(modem, masterAddr, PORT, banDays, isAnticheat)
-  local writingAppeal = false
-  local appealText = ""
-  local statusMsg = nil
-  local appealSent = false
-
-  local function render()
-    gpu.setBackground(0x121212)
-    gpu.fill(1, 1, width, height, " ")
-    gpu.setBackground(0xB71C1C)
-    gpu.fill(1, 1, width, 2, " ")
-    gpu.setForeground(0xFFFFFF)
-    gpu.set(14, 1, "=== ВЫ ЗАБАНЕНЫ ===")
-    gpu.set(6, 2, "Срок: " .. formatBanText(banDays))
-
-    gpu.setBackground(0x121212)
-    if isAnticheat then
-      gpu.setForeground(0xFF8A80)
-      gpu.set(4, 4, "Причина: System Noticed Exploit Active")
-    else
-      gpu.setForeground(0xFF8A80)
-      gpu.set(4, 4, "Причина: Блокировка администрацией")
-    end
-
-    gpu.setForeground(0x9E9E9E)
-    gpu.set(4, 5, "Ваш SSID: " .. modem.address:sub(1, 26) .. "..")
-
-    if not writingAppeal then
-      gpu.setForeground(0x00E676)
-      gpu.set(4, 9, "[A] Написать апелляцию на разбан")
-      gpu.setForeground(0xFFFFFF)
-      gpu.set(4, 11, "[Q] Выйти из игры")
-      if statusMsg then
-        gpu.setForeground(0xFFEB3B)
-        gpu.set(4, 14, statusMsg)
-      end
-    else
-      gpu.setForeground(0xFFFFFF)
-      gpu.set(4, 8, "Опишите почему вас нужно разбанить:")
-      gpu.setBackground(0x000000)
-      gpu.fill(4, 10, width - 6, 1, " ")
-      gpu.setForeground(0xFFEB3B)
-      gpu.set(5, 10, "> " .. appealText .. "_")
-
-      gpu.setBackground(0x121212)
-      gpu.setForeground(0x00E676)
-      gpu.set(4, 13, "[ENTER] Отправить   [ESC] Отмена")
-      if statusMsg then
-        gpu.setForeground(0x00E5FF)
-        gpu.set(4, 15, statusMsg)
-      end
-    end
-  end
-
-  render()
-  while true do
-    local ev, _, a1, a2, _, cmd, p1 = event.pull(0.25)
-    if ev == "modem_message" and a2 == PORT and a1 == masterAddr then
-      if cmd == "APPEAL_RECEIVED" then
-        appealSent = true
-        writingAppeal = false
-        statusMsg = "Апелляция доставлена на сервер!"
-        render()
-      elseif cmd == "APPEAL_EXISTS" then
-        appealSent = true
-        writingAppeal = false
-        statusMsg = "Вы уже подавали апелляцию!"
-        render()
-      end
-    elseif ev == "key_down" then
-      if not writingAppeal then
-        if a2 == keyboard.keys.q or a1 == 113 then
-          exitGame("You Banned! (" .. formatBanText(banDays) .. ")", 0xFF5252)
-        elseif a2 == keyboard.keys.a or a1 == 97 then
-          if appealSent then
-            statusMsg = "Вы уже отправили заявку!"
-            render()
-          else
-            writingAppeal = true
-            statusMsg = nil
-            render()
-          end
-        end
-      else
-        if a2 == keyboard.keys.escape then
-          writingAppeal = false
-          render()
-        elseif a2 == keyboard.keys.back then
-          if #appealText > 0 then
-            appealText = appealText:sub(1, -2)
-            render()
-          end
-        elseif a2 == keyboard.keys.enter or a1 == 13 then
-          if #appealText >= 3 then
-            modem.send(masterAddr, PORT, "SEND_APPEAL", appealText, HWID)
-            statusMsg = "Отправка..."
-            render()
-          else
-            statusMsg = "Напишите хотя бы 3 символа!"
-            render()
-          end
-        elseif a1 and a1 >= 32 and 126 >= a1 and 34 > #appealText then
-          appealText = appealText .. string.char(a1)
-          render()
-        end
-      end
-    end
-  end
+local writingAppeal = false
+local appealText = ""
+local statusMsg = nil
+local appealSent = false
+local sending = false
+local lastSendAttempt = 0
+local function render()
+gpu.setBackground(0x121212)
+gpu.fill(1, 1, width, height, " ")
+gpu.setBackground(0xB71C1C)
+gpu.fill(1, 1, width, 2, " ")
+gpu.setForeground(0xFFFFFF)
+gpu.set(14, 1, "=== ВЫ ЗАБАНЕНЫ ===")
+gpu.set(6, 2, "Срок: " .. formatBanText(banDays))
+gpu.setBackground(0x121212)
+gpu.setForeground(0xFF8A80)
+if isAnticheat then
+gpu.set(4, 4, "Причина: System Noticed Exploit Active")
+else
+gpu.set(4, 4, "Причина: Блокировка администрацией")
 end
-
+gpu.setForeground(0x9E9E9E)
+gpu.set(4, 5, "Ваш SSID: " .. modem.address:sub(1, 26) .. "..")
+if not writingAppeal then
+gpu.setForeground(0x00E676)
+gpu.set(4, 9, "[A] Написать апелляцию на разбан")
+gpu.setForeground(0xFFFFFF)
+gpu.set(4, 11, "[Q] Выйти из игры")
+if statusMsg then
+gpu.setForeground(0xFFEB3B)
+gpu.set(4, 14, statusMsg)
+end
+else
+gpu.setForeground(0xFFFFFF)
+gpu.set(4, 7, string.format("Текст апелляции (%d/200 символов):", #appealText))
+gpu.setBackground(0x000000)
+gpu.fill(4, 9, width - 6, 4, " ")
+gpu.setForeground(0xFFEB3B)
+local lineLen = width - 8
+for row = 0, 3 do
+local chunk = appealText:sub(row * lineLen + 1, (row + 1) * lineLen)
+local cursor = (row == math.floor(#appealText / lineLen)) and "_" or ""
+gpu.set(5, 9 + row, chunk .. cursor)
+end
+gpu.setBackground(0x121212)
+gpu.setForeground(0x00E676)
+gpu.set(4, 15, "[ENTER] Отправить   [ESC] Отмена")
+if statusMsg then
+gpu.setForeground(0x00E5FF)
+gpu.set(4, 17, statusMsg)
+end
+end
+end
+render()
+while true do
+local ev, _, a1, a2, _, cmd = event.pull(0.25)
+local now = computer.uptime()
+if sending and (now - lastSendAttempt >= 1.5) then
+lastSendAttempt = now
+modem.send(masterAddr, PORT, "SEND_APPEAL", appealText, HWID)
+end
+if ev == "modem_message" and a2 == PORT and a1 == masterAddr then
+if cmd == "APPEAL_RECEIVED" then
+sending = false
+appealSent = true
+writingAppeal = false
+statusMsg = "Апелляция доставлена на сервер!"
+render()
+elseif cmd == "APPEAL_EXISTS" then
+sending = false
+appealSent = true
+writingAppeal = false
+statusMsg = "Вы уже подавали апелляцию!"
+render()
+end
+elseif ev == "key_down" then
+if not writingAppeal then
+if a2 == keyboard.keys.q or a1 == 113 then
+exitGame("You Banned! (" .. formatBanText(banDays) .. ")", 0xFF5252)
+elseif a2 == keyboard.keys.a or a1 == 97 then
+if appealSent then
+statusMsg = "Вы уже отправили заявку!"
+render()
+else
+writingAppeal = true
+statusMsg = nil
+render()
+end
+end
+else
+if a2 == keyboard.keys.escape then
+sending = false
+writingAppeal = false
+render()
+elseif a2 == keyboard.keys.back then
+if #appealText > 0 and not sending then
+appealText = appealText:sub(1, -2)
+render()
+end
+elseif a2 == keyboard.keys.enter or a1 == 13 then
+if #appealText >= 3 and not sending then
+sending = true
+lastSendAttempt = now
+modem.send(masterAddr, PORT, "SEND_APPEAL", appealText, HWID)
+statusMsg = "Отправка на сервер..."
+render()
+elseif 3 > #appealText then
+statusMsg = "Напишите хотя бы 3 символа!"
+render()
+end
+elseif a1 and a1 >= 32 and 126 >= a1 and 200 > #appealText and not sending then
+appealText = appealText .. string.char(a1)
+render()
+end
+end
+end
+end
+end
 -- ==========================================
 -- ONLINE MASTER (HWID + ANTICHEAT + REPORT [R])
 -- ==========================================
 local function runOnlineGame(modem, masterAddr, enemyAddr, PORT, isHost)
-  drawArena(0x1B5E20)
-  local mySnake, peerSnake = {}, {}
-  local mdx, mdy = isHost and 1 or -1, 0
-  local mScore, enemyScore = 0, 0
-  local mFood, mSpeed, waitingNewFood, guestEats, lastGuestEats = {x = 25, y = 10}, 0.24, false, 0, 0
-  local myColor = isHost and 0x000000 or 0x00E5FF
-  local peerColor = isHost and 0x00E5FF or 0x000000
-  local inReport = false
-  local reportSent = false
-
-  local function drawAll()
-    if inReport then return end
-    gpu.setBackground(0x2E7D32)
-    gpu.setForeground(0xFFFFFF)
-    gpu.set(mFood.x, mFood.y, "🍎")
-    gpu.setForeground(peerColor)
-    for _, p in ipairs(peerSnake) do gpu.set(p.x, p.y, "■") end
-    gpu.setForeground(myColor)
-    for _, p in ipairs(mySnake) do gpu.set(p.x, p.y, "■") end
-  end
-
-  local function drawHUD(ping)
-    if inReport then return end
-    gpu.setBackground(0x1B5E20)
-    gpu.setForeground(0xFFFFFF)
-    local txt = string.format(" [%s] You:%d | Enemy:%d | [R]Rep | %dms ", isHost and "HOST" or "GUEST", mScore, enemyScore, ping)
-    gpu.set(2, 1, txt)
-    if width > 2 + #txt then gpu.fill(2 + #txt, 1, width - (2 + #txt), 1, "═") end
-    gpu.set(width, 1, "║")
-  end
-
-  local function drawReportWindow(inputText, statusMsg)
-    gpu.setBackground(0x121212)
-    gpu.setForeground(0xFFFFFF)
-    gpu.fill(4, 3, width - 6, height - 5, " ")
-    gpu.setBackground(0xB71C1C)
-    gpu.fill(4, 3, width - 6, 1, " ")
-    gpu.set(6, 3, "=== ПОДАТЬ ЖАЛОБУ ([Z] Закрыть) ===")
-    gpu.setBackground(0x121212)
+drawArena(0x1B5E20)
+local mySnake, peerSnake = {}, {}
+local mdx, mdy = isHost and 1 or -1, 0
+local mScore, enemyScore = 0, 0
+local mFood, mSpeed, waitingNewFood, guestEats, lastGuestEats = {x = 25, y = 10}, 0.24, false, 0, 0
+local myColor = isHost and 0x000000 or 0x00E5FF
+local peerColor = isHost and 0x00E5FF or 0x000000
+local inReport = false
+local reportSent = false
+local function drawAll()
+if inReport then return end
+gpu.setBackground(0x2E7D32)
+gpu.setForeground(0xFFFFFF)
+gpu.set(mFood.x, mFood.y, "🍎")
+gpu.setForeground(peerColor)
+for _, p in ipairs(peerSnake) do gpu.set(p.x, p.y, "■") end
+drawMyStyledSnake(mySnake, myColor)
+end
+local function drawHUD(ping)
+if inReport then return end
+gpu.setBackground(0x1B5E20)
+gpu.setForeground(0xFFFFFF)
+local txt = string.format(" [%s] You:%d | Enemy:%d | [R]Rep | %dms ", isHost and "HOST" or "GUEST", mScore, enemyScore, ping)
+gpu.set(2, 1, txt)
+if width > 2 + #txt then gpu.fill(2 + #txt, 1, width - (2 + #txt), 1, "═") end
+gpu.set(width, 1, "║")
+end
+local function drawReportWindow(inputText, statusMsg)
+gpu.setBackground(0x121212)
+gpu.setForeground(0xFFFFFF)
+gpu.fill(4, 3, width - 6, height - 5, " ")
+gpu.setBackground(0xB71C1C)
+gpu.fill(4, 3, width - 6, 1, " ")
+gpu.set(6, 3, "=== ПОДАТЬ ЖАЛОБУ ([Z] Закрыть) ===")
+gpu.setBackground(0x121212)
 gpu.setForeground(0x9E9E9E)
 gpu.set(6, 5, "Выберите цель (подсвечен соперник):")
 gpu.setBackground(0x263238)
@@ -395,6 +808,14 @@ elseif cmd == "FORCE_STOP" then
 exitGame("The game is over by console")
 elseif cmd == "PEER_LEFT" then
 exitGame(string.format("Opponent disconnected! You: %d | Enemy: %d", mScore, enemyScore))
+elseif cmd == "APPLY_DONATE" then
+applyDonateCode(p1)
+syncDonatesFromServerList(p2)
+drawAll()
+elseif cmd == "REVOKE_DONATE" then
+revokeDonateCode(p1)
+syncDonatesFromServerList(p2)
+drawAll()
 elseif cmd == "PEER_STATE" and p1 then
 lastPeer = now
 if p4 then enemyScore = tonumber(p4) or enemyScore end
@@ -478,7 +899,8 @@ elseif id == "modem_message" and a2 == PORT and a1 == masterAddr then
 local latestCmd, lp1, lp2, lp3, lp4, lp5 = cmd, p1, p2, p3, p4, p5
 if latestCmd == "server_m" or latestCmd == "FORCE_STOP" or latestCmd == "PEER_LEFT" or
 latestCmd == "EXPLOIT_BANNED" or latestCmd == "MATCH_CANCELLED_ENEMY_EXPLOIT" or
-latestCmd == "YOU_BANNED" or latestCmd == "HWID_BLOCKED" then
+latestCmd == "YOU_BANNED" or latestCmd == "HWID_BLOCKED" or
+latestCmd == "APPLY_DONATE" or latestCmd == "REVOKE_DONATE" then
 onPacket(latestCmd, lp1, lp2, lp3, lp4, lp5, computer.uptime())
 end
 while true do
@@ -487,7 +909,8 @@ if not mEv then break end
 if mP == PORT and mS == masterAddr then
 if mC == "server_m" or mC == "FORCE_STOP" or mC == "PEER_LEFT" or
 mC == "EXPLOIT_BANNED" or mC == "MATCH_CANCELLED_ENEMY_EXPLOIT" or
-mC == "YOU_BANNED" or mC == "HWID_BLOCKED" then
+mC == "YOU_BANNED" or mC == "HWID_BLOCKED" or
+mC == "APPLY_DONATE" or mC == "REVOKE_DONATE" then
 onPacket(mC, mp1, mp2, mp3, mp4, mp5, computer.uptime())
 elseif mC == "PEER_STATE" then
 latestCmd, lp1, lp2, lp3, lp4, lp5 = mC, mp1, mp2, mp3, mp4, mp5
@@ -576,11 +999,11 @@ modem.open(PORT)
 gpu.setBackground(0x000000); gpu.setForeground(0xFFFFFF); term.clear()
 gpu.set(12, 10, "Connecting to Online Master...")
 modem.broadcast(PORT, "PING_MASTER", HWID)
-local masterAddr, status, banDays, deadline = nil, nil, nil, computer.uptime() + 5.0
+local masterAddr, status, p1Val, deadline = nil, nil, nil, computer.uptime() + 5.0
 while deadline > computer.uptime() do
 local ev, _, sender, port, _, cmd, p1 = event.pull(0.5, "modem_message")
 if ev and port == PORT and (cmd == "server_is_alive" or cmd == "server_m" or cmd == "YOU_BANNED" or cmd == "HWID_BLOCKED") then
-masterAddr, status, banDays = sender, cmd, p1; break
+masterAddr, status, p1Val = sender, cmd, p1; break
 end
 end
 if not masterAddr then
@@ -590,10 +1013,13 @@ if status == "HWID_BLOCKED" then
 exitHwidError()
 end
 if status == "YOU_BANNED" then
-showBanAndAppealScreen(modem, masterAddr, PORT, banDays, false)
+showBanAndAppealScreen(modem, masterAddr, PORT, p1Val, false)
 end
 if status == "server_m" then
 gpu.setForeground(0xFFEB3B); term.clear(); gpu.set(15, 10, "server in maintenance"); os.sleep(2); return false
+end
+if status == "server_is_alive" and p1Val ~= nil then
+syncDonatesFromServerList(p1Val)
 end
 local serverList, lastSeen = {}, computer.uptime()
 local function abort(msg, col)
@@ -625,7 +1051,7 @@ drawLobby()
 modem.send(masterAddr, PORT, "GET_SERVERS", HWID)
 local lastRef = computer.uptime()
 while true do
-local ev, _, a1, a2, _, cmd, data = event.pull(0.25)
+local ev, _, a1, a2, _, cmd, data, extraDonates = event.pull(0.25)
 local now = computer.uptime()
 if now - lastSeen > 7.0 then return abort("Server answering timedout", 0xFF5252) end
 if now - lastRef >= 2.5 then lastRef = now; modem.send(masterAddr, PORT, "GET_SERVERS", HWID) end
@@ -633,8 +1059,11 @@ if ev == "modem_message" and a2 == PORT and a1 == masterAddr then
 lastSeen = now
 if cmd == "HWID_BLOCKED" then exitHwidError()
 elseif cmd == "YOU_BANNED" then showBanAndAppealScreen(modem, masterAddr, PORT, data, false)
+elseif cmd == "APPLY_DONATE" then applyDonateCode(data); syncDonatesFromServerList(extraDonates)
+elseif cmd == "REVOKE_DONATE" then revokeDonateCode(data); syncDonatesFromServerList(extraDonates)
 elseif cmd == "server_m" then return abort("server in maintenance", 0xFFEB3B)
 elseif cmd == "SERVER_LIST" then
+if extraDonates ~= nil then syncDonatesFromServerList(extraDonates) end
 serverList = {}
 if data and data ~= "" then
 for item in data:gmatch("([^;]+)") do
@@ -808,28 +1237,30 @@ end
 local function selectMode()
 while true do
 gpu.setBackground(0x000000); gpu.setForeground(0xFFFFFF); term.clear()
-gpu.set(12, 5, "=== SELECT GAME MODE ===")
-gpu.set(12, 8, "1. Classic Nokia Mode")
-gpu.set(12, 10, "2. HARDCORE Mode (Super Fast!)")
-gpu.set(12, 12, "3. Online Master")
+gpu.set(12, 4, "=== SELECT GAME MODE ===")
+gpu.set(12, 7, "1. Classic Nokia Mode")
+gpu.set(12, 9, "2. HARDCORE Mode (Super Fast!)")
+gpu.set(12, 11, "3. Online Master")
+gpu.setForeground(0xE040FB); gpu.set(12, 13, "5. Donate Shop (VIP)"); gpu.setForeground(0xFFFFFF)
 local ver = "Version: " .. VERSION
 gpu.setForeground(0x9E9E9E); gpu.set(width - #ver, height, ver); gpu.setForeground(0xFFFFFF)
 if isUpdateExist then
-gpu.setForeground(0x00E676); gpu.set(12, 14, "4. Update Game"); gpu.setForeground(0xFFFFFF)
+gpu.setForeground(0x00E676); gpu.set(12, 15, "4. Update Game"); gpu.setForeground(0xFFFFFF)
 elseif netStatus then
-gpu.setForeground(0xFF5252); gpu.set(12, 16, netStatus); gpu.setForeground(0xFFFFFF)
+gpu.setForeground(0xFF5252); gpu.set(12, 17, netStatus); gpu.setForeground(0xFFFFFF)
 end
 local _, _, char, code = event.pull("key_down")
 if code == keyboard.keys.one or char == 49 then isHardcore, speed, borderIndent = false, 0.18, 4; break
 elseif code == keyboard.keys.two or char == 50 then isHardcore, speed, borderIndent = true, 0.07, 2; break
 elseif code == keyboard.keys.three or char == 51 then if startOnlineMaster() then break end
+elseif code == keyboard.keys.five or char == 53 then openDonateShop()
 elseif isUpdateExist and (code == keyboard.keys.four or char == 52) then
 gpu.setBackground(0x000000); term.clear(); os.execute("/home/updatesnake.lua"); os.exit()
 end
 end
 end
 local function initGame()
-score, scoreMultiplier, shields, shieldsBought, dx, dy = 0, isHardcore and 2 or 1, 0, 0, 1, 0
+score, scoreMultiplier, shields, shieldsBought, dx, dy = 0, isHardcore and 2 or 1, vipData.startShield and 1 or 0, 0, 1, 0
 drawArena(isHardcore and 0x9E9E9E or 0x1B5E20)
 local sx, sy = math.floor(width / 2), math.floor(height / 2)
 snake = {{x = sx, y = sy}, {x = sx - 1, y = sy}, {x = sx - 2, y = sy}}
@@ -903,8 +1334,7 @@ end
 gpu.setBackground(0x2E7D32)
 gpu.setForeground(0xFFFFFF)
 gpu.set(food.x, food.y, "🍎")
-gpu.setForeground(0x000000)
-gpu.set(head.x, head.y, "■")
+drawMyStyledSnake(snake, 0x000000)
 gpu.setBackground(isHardcore and 0x9E9E9E or 0x1B5E20)
 gpu.setForeground(0xFFFFFF)
 gpu.set(3, 1, " Mode: " .. (isHardcore and "HARDCORE" or "Classic") .. " | Apples: " .. score .. " | Shields: " .. shields .. " ")
