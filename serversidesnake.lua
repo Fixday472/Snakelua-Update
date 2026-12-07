@@ -25,6 +25,7 @@ local MAX_MODS = 3
 local BAN_FILE = "/home/banlist.db"
 local AC_LOG_FILE = "/home/anticheat.log"
 local DONATE_FILE = "/home/donates.db"
+local LICENSE_FILE = "/home/licenses.db"
 local GAME_DAY_SEC = 86400
 
 modem.open(PORT)
@@ -37,6 +38,7 @@ gpu.setResolution(w, h)
 local banList = {}
 local knownHwids = {}
 local playerDonates = {}
+local playerLicenses = {}
 local reports = {}
 local appeals = {}
 local acLogs = {}
@@ -46,6 +48,7 @@ local selectedIndex = 1
 local selectedReportIndex = 1
 local selectedAppealIndex = 1
 local selectedAcIndex = 1
+local selectedLicIndex = 1
 local selectedBanIndex = 1
 local nextRoomId = 1
 local nextReportId = 1
@@ -122,6 +125,113 @@ local function countTotalDonates()
 end
 
 loadDonates()
+
+local function loadLicenses()
+  playerLicenses = {}
+  if not fs.exists(LICENSE_FILE) then return end
+  local f = io.open(LICENSE_FILE, "r")
+  if not f then return end
+  for line in f:lines() do
+    local ssid, hwid, nick, exp = line:match("^([^|]+)|([^|]*)|([^|]*)|(%d+)$")
+    if ssid and exp then
+      playerLicenses[ssid] = {
+        hwid = hwid,
+        nick = nick,
+        expires = tonumber(exp) or 0
+      }
+    end
+  end
+  f:close()
+end
+
+local function saveLicenses()
+  local f = io.open(LICENSE_FILE, "w")
+  if not f then return end
+  local nowGame = os.time()
+  for ssid, info in pairs(playerLicenses) do
+    if info.expires > nowGame then
+      f:write(string.format("%s|%s|%s|%d\n", ssid, info.hwid or "", info.nick or "", math.floor(info.expires)))
+    end
+  end
+  f:close()
+end
+
+local function getActiveLicense(ssid, hwid)
+  local nowGame = os.time()
+  local info = playerLicenses[ssid]
+  if (not info or nowGame >= info.expires) and hwid and hwid ~= "" then
+    for _, v in pairs(playerLicenses) do
+      if v.hwid == hwid and v.expires > nowGame then
+        playerLicenses[ssid] = { hwid = hwid, nick = v.nick, expires = v.expires }
+        info = playerLicenses[ssid]
+        saveLicenses()
+        break
+      end
+    end
+  end
+  if info and info.expires > nowGame then
+    local daysLeft = math.max(1, math.ceil((info.expires - nowGame) / GAME_DAY_SEC))
+    return info.nick or "", daysLeft
+  end
+  return nil, 0
+end
+
+local function grantLicense(ssid, hwid, days)
+  if not ssid or ssid == "" then return end
+  local nowGame = os.time()
+  local cur = playerLicenses[ssid]
+  local baseTime = (cur and cur.expires > nowGame) and cur.expires or nowGame
+  playerLicenses[ssid] = {
+    hwid = (hwid and hwid ~= "" and hwid) or (cur and cur.hwid) or knownHwids[ssid] or "",
+    nick = (cur and cur.nick) or "",
+    expires = baseTime + (days * GAME_DAY_SEC)
+  }
+  saveLicenses()
+  uiDirty = true
+end
+
+local function revokeLicense(ssid)
+  if not ssid or not playerLicenses[ssid] then return end
+  local targetHwid = playerLicenses[ssid].hwid
+  playerLicenses[ssid] = nil
+  if targetHwid and targetHwid ~= "" then
+    for k, v in pairs(playerLicenses) do
+      if v.hwid == targetHwid then playerLicenses[k] = nil end
+    end
+  end
+  saveLicenses()
+  uiDirty = true
+end
+
+local function isNickTaken(nick, mySsid)
+  local low = nick:lower()
+  local nowGame = os.time()
+  for ssid, info in pairs(playerLicenses) do
+    if ssid ~= mySsid and info.expires > nowGame and info.nick and info.nick:lower() == low then
+      return true
+    end
+  end
+  return false
+end
+
+local function getActiveLicensesList()
+  local list = {}
+  local nowGame = os.time()
+  for ssid, info in pairs(playerLicenses) do
+    if info.expires > nowGame then
+      local daysLeft = math.max(1, math.ceil((info.expires - nowGame) / GAME_DAY_SEC))
+      table.insert(list, {
+        ssid = ssid,
+        hwid = info.hwid or knownHwids[ssid] or "NoHWID",
+        nick = (info.nick and info.nick ~= "") and info.nick or "[NoNick]",
+        days = daysLeft
+      })
+    end
+  end
+  return list
+end
+
+loadLicenses()
 
 local function addAcLog(ssid, reasonText)
   local dayNum = math.floor(os.time() / GAME_DAY_SEC)
@@ -241,111 +351,103 @@ local function banPlayer(ssid, customDays, banMode)
 
   banList[ssid] = {count = newCount, unbanTime = unbanAt, active = true, mode = mode, pairKey = hwidKey}
   if hwidKey then
-    banList[hwidKey] = {count = newCount, unbanTime = unbanAt, active = true, mode = "HWID", pairKey = ssid}
-  end
-  saveBanList()
-  return label, mode
+banList[hwidKey] = {count = newCount, unbanTime = unbanAt, active = true, mode = "HWID", pairKey = ssid}
 end
-
+saveBanList()
+return label, mode
+end
 local function unbanPlayer(key)
-  local info = banList[key]
-  if info then
-    info.active = false
-    info.unbanTime = 0
-    if info.pairKey and banList[info.pairKey] then
-      banList[info.pairKey].active = false
-      banList[info.pairKey].unbanTime = 0
-    end
-    saveBanList()
-  end
+local info = banList[key]
+if info then
+info.active = false
+info.unbanTime = 0
+if info.pairKey and banList[info.pairKey] then
+banList[info.pairKey].active = false
+banList[info.pairKey].unbanTime = 0
 end
-
+saveBanList()
+end
+end
 local function getActiveBansList()
-  local list = {}
-  local seen = {}
-  for key, info in pairs(banList) do
-    if not key:find("^HWID:") and not seen[key] then
-      local st, m = checkSingleKeyBan(key)
-      if st then
-        seen[key] = true
-        local hwidTag = info.pairKey and info.pairKey:gsub("^HWID:", "") or knownHwids[key] or "NoHWID"
-        table.insert(list, {addr = key, hwid = hwidTag, status = st, mode = m or "NET", count = info.count})
-      end
-    end
-  end
-  return list
+local list = {}
+local seen = {}
+for key, info in pairs(banList) do
+if not key:find("^HWID:") and not seen[key] then
+local st, m = checkSingleKeyBan(key)
+if st then
+seen[key] = true
+local hwidTag = info.pairKey and info.pairKey:gsub("^HWID:", "") or knownHwids[key] or "NoHWID"
+table.insert(list, {addr = key, hwid = hwidTag, status = st, mode = m or "NET", count = info.count})
 end
-
+end
+end
+return list
+end
 loadBanList()
-
 local function serializeModData()
-  local repParts = {}
-  for _, r in ipairs(reports) do
-    local cleanReason = tostring(r.reason or "Cheating"):gsub("[|;]", " ")
-    table.insert(repParts, r.id .. "|" .. r.targetAddr .. "|" .. cleanReason)
-  end
-  local banParts = {}
-  for _, b in ipairs(getActiveBansList()) do
-    table.insert(banParts, b.addr .. "|" .. b.status .. " (" .. b.mode .. ")")
-  end
-  return table.concat(repParts, ";"), table.concat(banParts, ";")
+local repParts = {}
+for _, r in ipairs(reports) do
+local cleanReason = tostring(r.reason or "Cheating"):gsub("[|;]", " ")
+table.insert(repParts, r.id .. "|" .. r.targetAddr .. "|" .. cleanReason)
 end
-
+local banParts = {}
+for _, b in ipairs(getActiveBansList()) do
+table.insert(banParts, b.addr .. "|" .. b.status .. " (" .. b.mode .. ")")
+end
+return table.concat(repParts, ";"), table.concat(banParts, ";")
+end
 local function syncAllModerators()
-  if #moderators == 0 then return end
-  local repStr, banStr = serializeModData()
-  for _, m in ipairs(moderators) do
-    modem.send(m.addr, MOD_PORT, "MOD_SYNC", repStr, banStr)
-  end
+if #moderators == 0 then return end
+local repStr, banStr = serializeModData()
+for _, m in ipairs(moderators) do
+modem.send(m.addr, MOD_PORT, "MOD_SYNC", repStr, banStr)
 end
-
+end
 local function findModIndex(addr)
-  for i, m in ipairs(moderators) do
-    if m.addr == addr then return i end
-  end
-  return nil
+for i, m in ipairs(moderators) do
+if m.addr == addr then return i end
 end
-
+return nil
+end
 local sessions = {}
 local function countPlaying()
-  local c = 0
-  for _, s in ipairs(sessions) do
-    if s.status == "Playing" then c = c + 1 end
-  end
-  return c
+local c = 0
+for _, s in ipairs(sessions) do
+if s.status == "Playing" then c = c + 1 end
 end
-
+return c
+end
 local function promoteQueue()
-  while MAX_PLAYING > countPlaying() do
-    local readyRooms = {}
-    for _, s in ipairs(sessions) do
-      if s.status == "Queued (2/2)" and s.hostAddr and s.guestAddr then
-        table.insert(readyRooms, s)
-      end
-    end
-    if #readyRooms > 0 then
-      local chosen = readyRooms[math.random(#readyRooms)]
-      chosen.status = "Playing"
-      chosen.lastHost = computer.uptime()
-      chosen.lastGuest = computer.uptime()
-      chosen.acHost = {lastMoveTime = 0, strikes = 0, lastHead = nil, lastScore = 0}
-      chosen.acGuest = {lastMoveTime = 0, strikes = 0, lastHead = nil, lastScore = 0}
-      modem.send(chosen.hostAddr, PORT, "START_MATCH", chosen.guestAddr)
-      modem.send(chosen.guestAddr, PORT, "START_MATCH", chosen.hostAddr)
-      uiDirty = true
-    else
-      break
-    end
-  end
-
-  local activeOrWaiting = 0
-  for _, s in ipairs(sessions) do
-    if s.status == "Playing" or s.status == "Waiting..." then
-      activeOrWaiting = activeOrWaiting + 1
-    end
-  end
-
-  for _, s in ipairs(sessions) do
+while MAX_PLAYING > countPlaying() do
+local readyRooms = {}
+for _, s in ipairs(sessions) do
+if s.status == "Queued (2/2)" and s.hostAddr and s.guestAddr then
+table.insert(readyRooms, s)
+end
+end
+if #readyRooms > 0 then
+local chosen = readyRooms[math.random(#readyRooms)]
+chosen.status = "Playing"
+chosen.lastHost = computer.uptime()
+chosen.lastGuest = computer.uptime()
+chosen.acHost = {lastMoveTime = 0, strikes = 0, lastHead = nil, lastScore = 0}
+chosen.acGuest = {lastMoveTime = 0, strikes = 0, lastHead = nil, lastScore = 0}
+local hNick = getActiveLicense(chosen.hostAddr, knownHwids[chosen.hostAddr]) or ""
+local gNick = getActiveLicense(chosen.guestAddr, knownHwids[chosen.guestAddr]) or ""
+modem.send(chosen.hostAddr, PORT, "START_MATCH", chosen.guestAddr, gNick)
+modem.send(chosen.guestAddr, PORT, "START_MATCH", chosen.hostAddr, hNick)
+uiDirty = true
+else
+break
+end
+end
+local activeOrWaiting = 0
+for _, s in ipairs(sessions) do
+if s.status == "Playing" or s.status == "Waiting..." then
+activeOrWaiting = activeOrWaiting + 1
+end
+end
+for _, s in ipairs(sessions) do
 if s.status == "In Queue" and not s.guestAddr and MAX_PLAYING > activeOrWaiting then
 s.status = "Waiting..."
 activeOrWaiting = activeOrWaiting + 1
@@ -457,58 +559,66 @@ end
 local function drawStaticLayout()
 gpu.setBackground(0x121212); gpu.fill(1, 1, w, h, " ")
 gpu.setBackground(0x1A237E); gpu.fill(1, 1, w, 2, " "); gpu.setForeground(0xFFFFFF)
-gpu.set(3, 1, "=== OWNER MASTER SERVER (AC + APPELLATIONS + VIP) ===")
+gpu.set(3, 1, "=== OWNER MASTER SERVER (AC + APPELLATIONS + LIC) ===")
 gpu.set(3, 2, string.format("SSID: %s.. | Game:%d | Mod:%d (%d/%d) | Don:%d", modem.address:sub(1, 12), PORT, MOD_PORT, #moderators, MAX_MODS, countTotalDonates()))
 gpu.setBackground(0x263238); gpu.fill(1, 5, w, 1, " ")
 gpu.setForeground(0xFFFFFF)
 if viewMode == "SESSIONS" then
-gpu.set(3, 5, "ID    HOST SSID          GUEST SSID         STATUS")
+gpu.set(3, 5, "ID    HOST (LIC/NO-LIC)  GUEST (LIC/NO-LIC) STATUS")
 elseif viewMode == "REPORTS" then
 gpu.set(3, 5, "ID    TARGET SSID        REASON")
 elseif viewMode == "APPEALS" then
 gpu.set(3, 5, "ID    BANNED SSID        APPELLATION (PRESS [ENTER] TO READ)")
 elseif viewMode == "ACLOGS" then
 gpu.set(3, 5, "ID    CHEATER SSID       ANTICHEAT DETECTION")
+elseif viewMode == "LICENSES" then
+gpu.set(3, 5, "NUM   NICKNAME           PLAYER SSID        DAYS LEFT")
 else
 gpu.set(3, 5, "NUM   BANNED SSID / HWID           TYPE & DURATION")
 end
 gpu.setBackground(0x1A237E); gpu.fill(1, h - 1, w, 2, " ")
 gpu.setForeground(0xFFFFFF)
 if viewMode == "SESSIONS" then
-gpu.set(3, h - 1, "[UP/DOWN] Sel  [E] End  [R] Reports  [P] Appellations [A] AC")
-gpu.set(3, h,     "[X] End ALL    [L] Ban List          [M] Maint.       [Q] Quit")
+gpu.set(3, h - 1, "[UP/DOWN] Sel  [E] End  [R] Reports  [P] Appeals   [I] Lic")
+gpu.set(3, h,     "[X] End ALL    [A] AC   [L] Ban List [M] Maint.    [Q] Quit")
 elseif viewMode == "REPORTS" then
 gpu.set(3, h - 1, "[UP/DOWN] Sel  [B] BAN Target  [D] Del Report   [S] Sessions")
-gpu.set(3, h,     "[P] Appellations [A] AC Logs   [L] Ban List     [Q] Quit")
+gpu.set(3, h,     "[P] Appeals    [A] AC Logs     [L] Ban List     [I] Licenses")
 elseif viewMode == "APPEALS" then
 gpu.set(3, h - 1, "[UP/DOWN] Sel  [ENTER] Read Full  [U] Unban     [D] Reject")
-gpu.set(3, h,     "[S] Sessions   [R] Reports        [A] AC Logs   [L] Ban List")
+gpu.set(3, h,     "[S] Sessions   [R] Reports        [A] AC Logs   [I] Licenses")
 elseif viewMode == "ACLOGS" then
-gpu.set(3, h - 1, "[UP/DOWN] Sel  [C] Clear AC Logs  [S] Sessions")
-gpu.set(3, h,     "[R] Reports    [P] Appellations   [L] Ban List  [Q] Quit")
+gpu.set(3, h - 1, "[UP/DOWN] Sel  [C] Clear AC Logs  [S] Sessions  [I] Licenses")
+gpu.set(3, h,     "[R] Reports    [P] Appeals        [L] Ban List  [Q] Quit")
+elseif viewMode == "LICENSES" then
+gpu.set(3, h - 1, "[UP/DOWN] Sel  [D] Revoke License [S] Sessions  [L] Ban List")
+gpu.set(3, h,     "[R] Reports    [P] Appeals        [A] AC Logs   [Q] Quit")
 else
 gpu.set(3, h - 1, "[UP/DOWN] Sel  [U] UNBAN Player   [C] Clear ALL Bans")
-gpu.set(3, h,     "[S] Sessions   [R] Reports        [P] Appellations [A] AC")
+gpu.set(3, h,     "[S] Sessions   [R] Reports        [P] Appeals   [I] Licenses")
 end
 end
 local function drawMaintenanceBar()
 gpu.setBackground(0x212121); gpu.fill(1, 3, w, 1, " "); gpu.setForeground(0xFFFFFF)
-gpu.set(3, 3, "[M] Maint:")
+gpu.set(2, 3, "[M]Maint:")
 if maintenanceMode then
-gpu.setForeground(0xFF5252); gpu.set(14, 3, "ON ")
+gpu.setForeground(0xFF5252); gpu.set(11, 3, "ON ")
 else
-gpu.setForeground(0x00E676); gpu.set(14, 3, "OFF")
+gpu.setForeground(0x00E676); gpu.set(11, 3, "OFF")
 end
 gpu.setForeground(0x9E9E9E)
-gpu.set(18, 3, string.format("Play:%d/%d", countPlaying(), MAX_PLAYING))
+gpu.set(15, 3, string.format("Pl:%d/%d", countPlaying(), MAX_PLAYING))
 gpu.setForeground(#reports > 0 and 0xFFEB3B or 0x9E9E9E)
-gpu.set(28, 3, string.format("[R]Rep:%d", #reports))
+gpu.set(23, 3, string.format("[R]Rp:%d", #reports))
 gpu.setForeground(#appeals > 0 and 0x00E5FF or 0x9E9E9E)
-gpu.set(37, 3, string.format("[P]App:%d", #appeals))
+gpu.set(31, 3, string.format("[P]Ap:%d", #appeals))
 gpu.setForeground(#acLogs > 0 and 0xFF8A80 or 0x9E9E9E)
-gpu.set(46, 3, string.format("[A]AC:%d", #acLogs))
+gpu.set(39, 3, string.format("[A]AC:%d", #acLogs))
+local licCount = #getActiveLicensesList()
+gpu.setForeground(licCount > 0 and 0x00E676 or 0x9E9E9E)
+gpu.set(47, 3, string.format("[I]Lc:%d", licCount))
 gpu.setForeground(0x9E9E9E)
-gpu.set(54, 3, string.format("[L]Ban:%d", #getActiveBansList()))
+gpu.set(55, 3, string.format("[L]Bn:%d", #getActiveBansList()))
 end
 local function drawMainList()
 local listStartY, listEndY = 6, h - 3
@@ -531,14 +641,25 @@ local s = sessions[row]
 if s then
 local isSelected = (row == selectedIndex)
 gpu.setBackground(isSelected and 0x37474F or 0x121212); gpu.fill(1, y, w, 1, " ")
+local hNick = getActiveLicense(s.hostAddr, knownHwids[s.hostAddr])
+local hostLabel = hNick and ("[L]" .. hNick:sub(1, 13)) or ("[N]" .. s.hostAddr:sub(1, 11) .. "..")
+local guestLabel = "None"
+local gNick = nil
+if s.guestAddr then
+gNick = getActiveLicense(s.guestAddr, knownHwids[s.guestAddr])
+guestLabel = gNick and ("[L]" .. gNick:sub(1, 13)) or ("[N]" .. s.guestAddr:sub(1, 11) .. "..")
+end
 gpu.setForeground(0xFFFFFF)
-local hostShort = s.hostAddr:sub(1, 14) .. ".."
-local guestShort = s.guestAddr and (s.guestAddr:sub(1, 14) .. "..") or "None            "
-gpu.set(1, y, string.format("%s#%-4d %-18s %-18s", isSelected and "> " or "  ", s.id, hostShort, guestShort))
+local lockMark = s.onlyLicensed and "*" or " "
+gpu.set(1, y, string.format("%s#%-3d%s", isSelected and "> " or "  ", s.id, lockMark))
+gpu.setForeground(hNick and 0x00E676 or 0xB0BEC5)
+gpu.set(8, y, string.format("%-17s", hostLabel))
+gpu.setForeground(s.guestAddr and (gNick and 0x00E676 or 0xB0BEC5) or 0x616161)
+gpu.set(26, y, string.format("%-17s", guestLabel))
 if s.status == "Waiting..." then gpu.setForeground(0x9E9E9E)
 elseif s.status == "In Queue" or s.status == "Queued (2/2)" then gpu.setForeground(0xFFEB3B)
 else gpu.setForeground(0x00E676) end
-gpu.set(46, y, s.status)
+gpu.set(45, y, s.status)
 else
 gpu.setBackground(0x121212); gpu.fill(1, y, w, 1, " ")
 end
@@ -612,6 +733,30 @@ gpu.setForeground(0xFF8A80)
 local addrShort = log.addr:sub(1, 15) .. ".."
 local detShort = string.format("[D%d] %s", log.day or 0, tostring(log.reason)):sub(1, 34)
 gpu.set(1, y, string.format("%s#%-4d %-18s %s", isSelected and "> " or "  ", log.id, addrShort, detShort))
+else
+gpu.setBackground(0x121212); gpu.fill(1, y, w, 1, " ")
+end
+end
+elseif viewMode == "LICENSES" then
+local activeLics = getActiveLicensesList()
+if #activeLics == 0 then
+for y = listStartY, listEndY do
+gpu.setBackground(0x121212); gpu.fill(1, y, w, 1, " ")
+if y == 11 then gpu.setForeground(0x757575); gpu.set(19, y, "No active licensed accounts...") end
+end
+return
+end
+if selectedLicIndex > #activeLics then selectedLicIndex = #activeLics end
+if 1 > selectedLicIndex then selectedLicIndex = 1 end
+for row = 1, maxRows do
+local y = listStartY + row - 1
+local lic = activeLics[row]
+if lic then
+local isSelected = (row == selectedLicIndex)
+gpu.setBackground(isSelected and 0x004D40 or 0x121212); gpu.fill(1, y, w, 1, " ")
+gpu.setForeground(0x00E676)
+local ssidShort = lic.ssid:sub(1, 15) .. ".."
+gpu.set(1, y, string.format("%s#%-4d %-18s %-18s %d days", isSelected and "> " or "  ", row, lic.nick, ssidShort, lic.days))
 else
 gpu.setBackground(0x121212); gpu.fill(1, y, w, 1, " ")
 end
@@ -853,6 +998,8 @@ elseif code == keyboard.keys.p then
 viewMode = (viewMode == "APPEALS") and "SESSIONS" or "APPEALS"; drawMainList()
 elseif code == keyboard.keys.a then
 viewMode = (viewMode == "ACLOGS") and "SESSIONS" or "ACLOGS"; drawMainList()
+elseif code == keyboard.keys.i then
+viewMode = (viewMode == "LICENSES") and "SESSIONS" or "LICENSES"; drawMainList()
 elseif code == keyboard.keys.l then
 viewMode = (viewMode == "BANLIST") and "SESSIONS" or "BANLIST"; drawMainList()
 elseif code == keyboard.keys.up then
@@ -860,6 +1007,7 @@ if viewMode == "SESSIONS" then selectedIndex = math.max(1, selectedIndex - 1)
 elseif viewMode == "REPORTS" then selectedReportIndex = math.max(1, selectedReportIndex - 1)
 elseif viewMode == "APPEALS" then selectedAppealIndex = math.max(1, selectedAppealIndex - 1)
 elseif viewMode == "ACLOGS" then selectedAcIndex = math.max(1, selectedAcIndex - 1)
+elseif viewMode == "LICENSES" then selectedLicIndex = math.max(1, selectedLicIndex - 1)
 else selectedBanIndex = math.max(1, selectedBanIndex - 1) end
 drawMainList()
 elseif code == keyboard.keys.down then
@@ -867,6 +1015,7 @@ if viewMode == "SESSIONS" then selectedIndex = math.min(#sessions, selectedIndex
 elseif viewMode == "REPORTS" then selectedReportIndex = math.min(#reports, selectedReportIndex + 1)
 elseif viewMode == "APPEALS" then selectedAppealIndex = math.min(#appeals, selectedAppealIndex + 1)
 elseif viewMode == "ACLOGS" then selectedAcIndex = math.min(#acLogs, selectedAcIndex + 1)
+elseif viewMode == "LICENSES" then selectedLicIndex = math.min(#getActiveLicensesList(), selectedLicIndex + 1)
 else selectedBanIndex = math.min(#getActiveBansList(), selectedBanIndex + 1) end
 drawMainList()
 elseif (code == keyboard.keys.enter or char == 13) and viewMode == "APPEALS" then
@@ -897,6 +1046,14 @@ drawMainList()
 elseif viewMode == "APPEALS" and #appeals > 0 then
 table.remove(appeals, selectedAppealIndex)
 drawMainList()
+elseif viewMode == "LICENSES" then
+local activeLics = getActiveLicensesList()
+local targetLic = activeLics[selectedLicIndex]
+if targetLic then
+revokeLicense(targetLic.ssid)
+modem.send(targetLic.ssid, PORT, "LICENSE_UPDATED", "", 0)
+drawMainList()
+end
 end
 elseif code == keyboard.keys.u then
 if viewMode == "BANLIST" then
@@ -997,23 +1154,36 @@ elseif cmd == "DONATE_SUCCESS" then
 local reqId = tostring(arg1 or "")
 local buyerAddr = tostring(arg2 or "")
 local itemCode = tostring(arg3 or "")
+if itemCode == "LICENSE" then
+grantLicense(buyerAddr, knownHwids[buyerAddr], 60)
+modem.send(sender, PORT, "DONATE_ACK", reqId)
+local nick, days = getActiveLicense(buyerAddr, knownHwids[buyerAddr])
+modem.send(buyerAddr, PORT, "LICENSE_UPDATED", nick or "", days)
+else
 grantDonateToNet(buyerAddr, itemCode)
 modem.send(sender, PORT, "DONATE_ACK", reqId)
 modem.send(buyerAddr, PORT, "APPLY_DONATE", itemCode, getDonateStringForNet(buyerAddr))
+end
 return
 elseif cmd == "DONATE_REVOKE" then
 local reqId = tostring(arg1 or "")
 local targetAddr = tostring(arg2 or "")
 local itemCode = tostring(arg3 or "")
+if itemCode == "LICENSE" then
+revokeLicense(targetAddr)
+modem.send(sender, PORT, "DONATE_ACK", reqId)
+modem.send(targetAddr, PORT, "LICENSE_UPDATED", "", 0)
+else
 revokeDonateFromNet(targetAddr, itemCode)
 modem.send(sender, PORT, "DONATE_ACK", reqId)
 modem.send(targetAddr, PORT, "REVOKE_DONATE", itemCode, getDonateStringForNet(targetAddr))
+end
 return
 end
 local clientHwid = nil
-if cmd == "PING_MASTER" or cmd == "GET_SERVERS" or cmd == "CREATE_SERVER" or cmd == "SYNC_MY_DONATES" then
+if cmd == "PING_MASTER" or cmd == "GET_SERVERS" or cmd == "CREATE_SERVER" or cmd == "SYNC_MY_DONATES" or cmd == "GET_LICENSE_INFO" then
 clientHwid = arg1
-elseif cmd == "JOIN_SERVER" or cmd == "SEND_APPEAL" then
+elseif cmd == "JOIN_SERVER" or cmd == "SEND_APPEAL" or cmd == "SET_LICENSE_NICK" then
 clientHwid = arg2
 end
 local banSt, banType = getBanStatus(sender, clientHwid)
@@ -1050,6 +1220,24 @@ if cmd == "PING_MASTER" then
 modem.send(sender, PORT, maintenanceMode and "server_m" or "server_is_alive", getDonateStringForNet(sender))
 elseif cmd == "SYNC_MY_DONATES" then
 modem.send(sender, PORT, "DONATE_LIST", getDonateStringForNet(sender))
+elseif cmd == "GET_LICENSE_INFO" then
+local nick, days = getActiveLicense(sender, clientHwid)
+modem.send(sender, PORT, "LICENSE_INFO", nick or "", days)
+elseif cmd == "SET_LICENSE_NICK" then
+local newNick = tostring(arg1 or ""):gsub("[^%w_]", "")
+local nick, days = getActiveLicense(sender, clientHwid)
+if not nick then
+modem.send(sender, PORT, "NICK_ERROR", "No active license!")
+elseif 3 > #newNick or #newNick > 16 then
+modem.send(sender, PORT, "NICK_ERROR", "Nick must be 3-16 chars!")
+elseif isNickTaken(newNick, sender) then
+modem.send(sender, PORT, "NICK_ERROR", "This nickname is already taken!")
+else
+playerLicenses[sender].nick = newNick
+saveLicenses()
+uiDirty = true
+modem.send(sender, PORT, "NICK_SET_OK", newNick, days)
+end
 elseif cmd == "SEND_REPORT" then
 local _, s = findSessionByAddr(sender)
 local targetAddr = arg1
@@ -1074,13 +1262,18 @@ else
 local available = {}
 for _, s in ipairs(sessions) do
 if s.guestAddr == nil and (s.status == "Waiting..." or s.status == "In Queue") then
-table.insert(available, s.id .. "|" .. s.hostAddr .. "|" .. s.status)
+local hNick = getActiveLicense(s.hostAddr, knownHwids[s.hostAddr])
+local dispName = (hNick and hNick ~= "") and ("[LIC] " .. hNick) or (s.hostAddr:sub(1, 14) .. "..")
+local lockTag = s.onlyLicensed and "1" or "0"
+table.insert(available, s.id .. "|" .. dispName .. "|" .. s.status .. "|" .. lockTag)
 end
 end
-modem.send(sender, PORT, "SERVER_LIST", table.concat(available, ";"), getDonateStringForNet(sender))
+local myNick, myDays = getActiveLicense(sender, clientHwid)
+modem.send(sender, PORT, "SERVER_LIST", table.concat(available, ";"), getDonateStringForNet(sender), myNick or "", myDays)
 end
 elseif cmd == "CREATE_SERVER" then
 if maintenanceMode then modem.send(sender, PORT, "server_m"); return end
+local onlyLic = (arg2 == true or arg2 == "true" or arg2 == 1)
 local oldIdx = findSessionByAddr(sender)
 if oldIdx then table.remove(sessions, oldIdx) end
 if #sessions >= MAX_TOTAL_ROOMS then
@@ -1097,6 +1290,7 @@ id = nextRoomId,
 hostAddr = sender,
 guestAddr = nil,
 status = initStatus,
+onlyLicensed = onlyLic,
 lastHost = now,
 lastGuest = now,
 lastRelayHost = 0,
@@ -1121,14 +1315,23 @@ local roomId = tonumber(arg1)
 local joined = false
 for _, s in ipairs(sessions) do
 if s.id == roomId and s.guestAddr == nil and s.hostAddr ~= sender then
+if s.onlyLicensed then
+local gNick = getActiveLicense(sender, clientHwid)
+if not gNick then
+modem.send(sender, PORT, "JOIN_LICENSE_REQUIRED")
+return
+end
+end
 s.guestAddr = sender
 s.lastGuest = now
 joined = true
 if MAX_PLAYING > countPlaying() then
 s.status = "Playing"
 s.lastHost = now
-modem.send(s.hostAddr, PORT, "START_MATCH", s.guestAddr)
-modem.send(s.guestAddr, PORT, "START_MATCH", s.hostAddr)
+local hNick = getActiveLicense(s.hostAddr, knownHwids[s.hostAddr]) or ""
+local gNick = getActiveLicense(s.guestAddr, knownHwids[s.guestAddr]) or ""
+modem.send(s.hostAddr, PORT, "START_MATCH", s.guestAddr, gNick)
+modem.send(s.guestAddr, PORT, "START_MATCH", s.hostAddr, hNick)
 else
 s.status = "Queued (2/2)"
 local qPos = getQueuePos(s.id)
