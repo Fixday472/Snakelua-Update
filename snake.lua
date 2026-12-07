@@ -319,9 +319,10 @@ local function promptCardPayment(modem, donateAddr, DONATE_PORT, MASTER_PORT, BA
     gpu.set(4, 10, "3. CVC-код (3 цифры на обороте):")
     gpu.setBackground(0x000000); gpu.fill(4, 11, width - 6, 1, " ")
     gpu.setForeground(0xFFEB3B); gpu.set(5, 11, "> " .. bufCvc .. (step == 3 and "_" or ""))
+
     gpu.setBackground(0x121212); gpu.setForeground(0xFFFFFF)
-gpu.set(4, 14, "[ENTER] Далее / Оплатить   [ESC] Отмена")
-if statusMsg then
+    gpu.set(4, 14, "[ENTER] Далее / Оплатить   [ESC] Отмена")
+    if statusMsg then
 gpu.setForeground(step == 4 and 0x00E5FF or 0xFF5252)
 gpu.set(4, 17, statusMsg:sub(1, 44))
 end
@@ -1199,8 +1200,7 @@ elseif qC == "PEER_LEFT" then
 abort("Host closed the lobby", 0xFF5252); break
 elseif qC == "ROOM_STATUS" then
 qPos = tonumber(qp2) or 1
-drawGuest
-QueueScreen(qPos)
+drawGuestQueueScreen(qPos)
 elseif qC == "START_MATCH" then
 runOnlineGame(modem, masterAddr, qp1, PORT, false); return true
 end
