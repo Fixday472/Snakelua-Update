@@ -349,8 +349,8 @@ local function banPlayer(ssid, customDays, banMode)
     label = tostring(autoDays)
   end
 
-  banList[ssid] = {count = newCount, unbanTime = unbanAt, active = true, mode = mode, pairKey = hwidKey}
-  if hwidKey then
+banList[ssid] = {count = newCount, unbanTime = unbanAt, active = true, mode = mode, pairKey = hwidKey}
+if hwidKey then
 banList[hwidKey] = {count = newCount, unbanTime = unbanAt, active = true, mode = "HWID", pairKey = ssid}
 end
 saveBanList()
@@ -1274,6 +1274,13 @@ end
 elseif cmd == "CREATE_SERVER" then
 if maintenanceMode then modem.send(sender, PORT, "server_m"); return end
 local onlyLic = (arg2 == true or arg2 == "true" or arg2 == 1)
+if onlyLic then
+local hLicNick = getActiveLicense(sender, clientHwid)
+if not hLicNick then
+modem.send(sender, PORT, "CREATE_LICENSE_REQUIRED")
+return
+end
+end
 local oldIdx = findSessionByAddr(sender)
 if oldIdx then table.remove(sessions, oldIdx) end
 if #sessions >= MAX_TOTAL_ROOMS then
