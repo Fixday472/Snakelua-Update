@@ -45,7 +45,7 @@ gpu.setResolution(width, height)
 -- ==========================================
 -- ВЕРСИЯ И ССЫЛКА НА GITHUB
 -- ==========================================
-local VERSION = "4.0"
+local VERSION = "4.2"
 local GITHUB_URL = "https://raw.githubusercontent.com/Fixday472/Snakelua-Update/refs/heads/main/snake.lua"
 local isUpdateExist = false
 local netStatus = nil
@@ -156,7 +156,7 @@ local function checkGitHubUpdate()
     return
   end
 
-  local deadline = computer.uptime() + 3.0
+  local deadline = computer.uptime() + 8.0
   local connected = false
   while deadline > computer.uptime() do
     local okFin, res, err = pcall(req.finishConnect)
@@ -216,7 +216,7 @@ local function checkGitHubUpdate()
     return
   end
 
-  local f = io.open(script_path, "r")
+  local f = io.open(script_path, "r") or io.open("/home/snake.lua", "r")
   if not f then
     isUpdateExist = false
     return
@@ -224,7 +224,8 @@ local function checkGitHubUpdate()
   local localCode = f:read("*a")
   f:close()
 
-  isUpdateExist = (localCode:gsub("\r\n", "\n") ~= remoteCode:gsub("\r\n", "\n"))
+  local remoteVer = remoteCode:match('local VERSION%s*=%s*"([^"]+)"')
+  isUpdateExist = (localCode:gsub("\r\n", "\n") ~= remoteCode:gsub("\r\n", "\n")) or (remoteVer ~= nil and remoteVer ~= VERSION)
 end
 
 checkGitHubUpdate()
@@ -319,10 +320,9 @@ local function promptCardPayment(modem, donateAddr, DONATE_PORT, MASTER_PORT, BA
     gpu.set(4, 10, "3. CVC-код (3 цифры на обороте):")
     gpu.setBackground(0x000000); gpu.fill(4, 11, width - 6, 1, " ")
     gpu.setForeground(0xFFEB3B); gpu.set(5, 11, "> " .. bufCvc .. (step == 3 and "_" or ""))
-
-    gpu.setBackground(0x121212); gpu.setForeground(0xFFFFFF)
-    gpu.set(4, 14, "[ENTER] Далее / Оплатить   [ESC] Отмена")
-    if statusMsg then
+gpu.setBackground(0x121212); gpu.setForeground(0xFFFFFF)
+gpu.set(4, 14, "[ENTER] Далее / Оплатить   [ESC] Отмена")
+if statusMsg then
 gpu.setForeground(step == 4 and 0x00E5FF or 0xFF5252)
 gpu.set(4, 17, statusMsg:sub(1, 44))
 end
@@ -1200,7 +1200,8 @@ else
 gpu.setForeground(0xFFEB3B)
 gpu.set(7, 2, "Press [L] to Registry Licensed Account (40$)")
 end
-gpu.setBackground(0x212121); gpu.fill(1, height - 1, width, 2, " "); gpu.setForeground(0xFFFFFF)
+gpu.setBackground(0x212121);
+gpu.fill(1, height - 1, width, 2, " "); gpu.setForeground(0xFFFFFF)
 gpu.set(3, height - 1, "[1-6] Join Lobby       [C] Create Server")
 gpu.set(3, height,     "[L] Licensed Account   [Q] Back")
 end
@@ -1278,9 +1279,15 @@ lastSeen = computer.uptime()
 if onlyLicSetting == nil then
 drawLobby()
 modem.send(masterAddr, PORT, "GET_SERVERS", HWID)
+elseif onlyLicSetting == true and 0 >= myLicDays then
+gpu.setBackground(0x000000); gpu.setForeground(0xFF5252); term.clear()
+gpu.set(7, 9, "Ошибка: Нет лицензионного аккаунта!")
+gpu.set(6, 11, "Купите Licensed Account по [L] в меню")
+os.sleep(2.5)
+drawLobby(); modem.send(masterAddr, PORT, "GET_SERVERS", HWID)
 else
 modem.send(masterAddr, PORT, "CREATE_SERVER", HWID, onlyLicSetting)
-local created, serverFull, roomStatus, qPos, ack = false, false, "Waiting...", 1, computer.uptime() + 4.5
+local created, serverFull, licReqErr, roomStatus, qPos, ack = false, false, false, "Waiting...", 1, computer.uptime() + 4.5
 while ack > computer.uptime() do
 local cE, _, cS, cP, _, cC, cp1, cSt, cPos = event.pull(0.5, "modem_message")
 if cE and cP == PORT and cS == masterAddr then
@@ -1289,10 +1296,18 @@ if cC == "HWID_BLOCKED" then exitHwidError()
 elseif cC == "YOU_BANNED" then showBanAndAppealScreen(modem, masterAddr, PORT, cp1, false)
 elseif cC == "SERVER_CREATED" then created, roomStatus, qPos = true, cSt or "Waiting...", tonumber(cPos) or 1; break
 elseif cC == "SERVER_FULL" then serverFull = true; break
+elseif cC == "CREATE_LICENSE_REQUIRED" then licReqErr = true; break
 elseif cC == "server_m" then return abort("server in maintenance", 0xFFEB3B) end
 end
 end
-if serverFull then
+if licReqErr then
+myLicDays = 0; myLicNick = ""
+gpu.setBackground(0x000000); gpu.setForeground(0xFF5252); term.clear()
+gpu.set(7, 9, "Ошибка: Нет лицензионного аккаунта!")
+gpu.set(6, 11, "Купите Licensed Account по [L] в меню")
+os.sleep(2.5)
+drawLobby(); modem.send(masterAddr, PORT, "GET_SERVERS", HWID)
+elseif serverFull then
 gpu.setBackground(0x000000); gpu.setForeground(0xFF5252); term.clear()
 gpu.set(13, 9, "Достигнут лимит лобби")
 gpu.set(12, 11, "повторите попытку позже")
